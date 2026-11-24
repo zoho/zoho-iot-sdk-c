@@ -423,7 +423,7 @@ int NetworkConnect(Network* n, char* addr, int port)
 	int rc = -1;
 	sa_family_t family = AF_INET;
 	struct addrinfo *result = NULL;
-	struct addrinfo *head = NULL;   /* freeaddrinfo() needs the head of the list, not the entry we pick */
+	struct addrinfo *head = NULL;
 	struct addrinfo hints = {0, AF_UNSPEC, SOCK_STREAM, IPPROTO_TCP, 0, NULL, NULL, NULL};
 
 	if ((rc = getaddrinfo(addr, NULL, &hints, &result)) == 0)

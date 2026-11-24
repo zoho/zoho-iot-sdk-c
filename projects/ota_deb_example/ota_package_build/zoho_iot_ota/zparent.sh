@@ -1,6 +1,5 @@
 #!/bin/bash
-# Result of the OTA, read back by the application after it restarts. Kept outside /tmp (cleared on reboot).
-# Must match OTA_STATUS_FILE in the application source.
+# Result of the OTA, read back by the application after it restarts. Kept outside /tmp
 STATUS_FILE="/zoho_iot_ota_status.txt"
 
 STAGING_DIR="$1"

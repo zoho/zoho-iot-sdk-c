@@ -456,10 +456,9 @@ cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_positio
         return NULL;
     }
     long long file_end = ftell(fp);
-    // Lower bound: nothing that was already sent, and never more than MAXIMUM_READ bytes
     long long lower = file_old_ending_position;
     if (lower < 0 || lower > file_end) {
-        lower = 0;                                   // log was truncated/rotated: start over
+        lower = 0;
     }
     if (file_end - lower > MAXIMUM_READ) {
         lower = file_end - MAXIMUM_READ;

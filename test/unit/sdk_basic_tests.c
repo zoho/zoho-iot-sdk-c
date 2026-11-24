@@ -195,7 +195,7 @@ static void InitMethod_WithTLS_NullClientCertificates_ShouldFail(void **State)
 static void ConnectMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // connecting to HUB with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_connect(&client), -2);
 }
@@ -308,7 +308,7 @@ static void PublishMethod_OnNullArguments_ShouldFail(void **state)
 static void PublishMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // publishing to HUB with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_publish(&client, "hello"), -2);
 }
@@ -382,7 +382,7 @@ static void PublishMethod_ShouldFail_If_Client_is_On_Disconnected_State(void **s
 static void DispatchMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Dispatch Payload with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_dispatch(&client), -2);
 }
@@ -683,7 +683,7 @@ static void PublishCommandAck_WithoutMQTTPublish_ShouldFail(void **state)
 static void SubscribeMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     SubscribeMessageHandler msghnd;
     assert_int_equal(zclient_command_subscribe(&client, msghnd), -2);
@@ -747,7 +747,7 @@ static void SubscribeMethod_WithNonNullArguments_ShouldSucceed(void **state)
 static void YieldMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_yield(&client, 100), -2);
 }
@@ -774,7 +774,7 @@ static void YieldMethod_OnCallingWhenConnectedShouldSuccess()
 static void YieldMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_yield(&client, 100), -2);
 }
@@ -1083,7 +1083,7 @@ static void ReconnectMethod_OnNullArguments_ShouldFail(void **state)
 static void ReconnectMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     //  Reconnecting with out initializing client would return FAILURE .
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     assert_int_equal(zclient_reconnect(&client), -2);
 }
 
@@ -1263,7 +1263,7 @@ static void  config_subscribe_WithLostConnection_ShouldFail(void **state)
 static void ConfigSubscribeMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client = {0}; // zeroed: current_state must not be a valid state by chance
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     SubscribeMessageHandler msghnd;
     assert_int_equal(zclient_config_subscribe(&client, msghnd), -2);

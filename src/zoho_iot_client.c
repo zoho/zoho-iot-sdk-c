@@ -1452,7 +1452,7 @@ cJSON *addAssetNameTopayload(ZohoIOTclient *client, char *assetName)
             log_error("[%s] Failed to allocate memory for asset name", client->config.client_id);
             return client->message.data;
         }
-        char *saveptr = NULL;   // strtok_r: strtok keeps global state that other threads would corrupt
+        char *saveptr = NULL;
         char *token = strtok_r(assetName_dup, ".", &saveptr);
         while (token != NULL)
         {
@@ -1622,8 +1622,6 @@ cJSON* generateACKPayload(ZohoIOTclient *client, char* payload, ZcommandAckRespo
             if(cJSON_IsString(command_name_json) && command_name_json->valuestring != NULL)
             {
                 char *command_name = command_name_json->valuestring;
-                // OTA_RECEIVED / CLOUD_LOGGING are maintained by dispatchMessage() when a command is received.
-                // They must not be touched here: this function also builds the application's own ACKs.
                 if(strcmp(command_name,"Z_PUBLISH_DEVICE_LOGS")== 0)
                 {
                     #if defined(Z_HTTP_PUBLISH_ENABLE)
@@ -1846,7 +1844,7 @@ static int tcp_connect_with_timeout(const char *host, const char *port, int time
         if (rc == 0)
         {
             struct timeval tv = { .tv_sec = timeoutSec, .tv_usec = 0 };
-            fcntl(s, F_SETFL, flags);   // back to blocking; the timeouts below bound every read/write
+            fcntl(s, F_SETFL, flags);
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             fd = s;
