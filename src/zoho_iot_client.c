@@ -213,16 +213,22 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
     }
     #endif
     Zconfig config = {NULL, NULL, "", "", 0};
-    if (populateConfigObject(MQTTUserName, &config) == ZFAILURE)
+    char *trimmedUserName = trim(MQTTUserName);
+    if (trimmedUserName == NULL)
+    {
+        log_error("Failed to allocate memory for the username");
+        return ZFAILURE;
+    }
+    if (populateConfigObject(trimmedUserName, &config) == ZFAILURE)
     {
         log_error("MQTTUsername is Malformed.");
+        free(trimmedUserName);
         return ZFAILURE;
     }
     iot_client->ZretryInterval = MIN_RETRY_INTERVAL;
 
-    char *trimmedUserName = trim(MQTTUserName);
     cloneString(&config.MqttUserName, trimmedUserName);
-    cJSON_free(trimmedUserName);
+    free(trimmedUserName);
 
     #if defined(Z_USE_CLIENT_CERTS)
     if(!TLS_CLIENT_CERTS){

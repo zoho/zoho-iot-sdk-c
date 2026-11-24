@@ -154,7 +154,19 @@ void log_initialize(ZlogConfig *logConfig)
     log_set_fileLog(logConfig->enableFileLog);
     (logConfig->logPath == NULL || !isStringValid(logConfig->logPath)) ? log_set_logPath(LOG_PATH) : log_set_logPath(logConfig->logPath);
     (logConfig->logPrefix == NULL || !isStringValid(logConfig->logPrefix)) ? log_set_logPrefix(LOG_PREFIX) : log_set_logPrefix(logConfig->logPrefix);
-    log_set_maxRollingLog(logConfig->maxRollingLogFile);
+    if (logConfig->maxRollingLogFile < 0)
+    {
+      log_set_maxRollingLog(MAX_ROLLING_LOG_FILE);
+      log_warn("maxRollingLogFile %d is invalid, continuing on the default %d", logConfig->maxRollingLogFile, MAX_ROLLING_LOG_FILE);
+      if (LOG_WARN <= Zlog.level)
+      {
+        log_free();
+      }
+    }
+    else
+    {
+      log_set_maxRollingLog(logConfig->maxRollingLogFile);
+    }
     (logConfig->level >= 0 && logConfig->level <= 5) ? log_set_level(logConfig->level):log_set_level(Z_LOG_LEVEL);
     if(logConfig->logCompress == true)
     {

@@ -33,6 +33,7 @@ Make sure your device is running Linux and the following packages are pre instal
 
 - `CMake` - https://cmake.org
 - `build-essential`
+- `xxd`
 - `unzip`
 - `curl`
 - `patch`
@@ -40,7 +41,7 @@ Make sure your device is running Linux and the following packages are pre instal
 
 > Here is the command to install all dependencies: 
 > 
->`sudo apt update && sudo apt install cmake build-essential unzip curl patch git`
+>`sudo apt update && sudo apt install cmake build-essential unzip curl patch git xxd`
 
 >NOTE: This SDK is developed and tested on GCC & G++ version 8. If you face any build issues on the different versions, then try again with the specified version.
 
