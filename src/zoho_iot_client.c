@@ -2388,7 +2388,7 @@ int publishMessage(ZohoIOTclient *client, const char *topic, char *payload)
         pubmsg.payloadlen = strlen(pubmsg.payload);
         if(pubmsg.payloadlen>client->config.payload_size)
         {
-            log_error("[%s] Error on Pubish,payload \x1b[31m(%d)\x1b[0m size is greater than client max payload size \x1b[31m(%d)\x1b[0m", client->config.client_id, pubmsg.payloadlen,client->config.payload_size);
+            log_error("[%s] Error on Pubish,payload \x1b[31m(%d)\x1b[0m size is greater than client max payload size \x1b[31m(%d)\x1b[0m", client->config.client_id, (int)pubmsg.payloadlen,client->config.payload_size);
             return ZFAILURE;
         }
         // Lock the mutex

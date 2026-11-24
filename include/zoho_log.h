@@ -96,7 +96,7 @@ void log_initialize(ZlogConfig *logConfig);
 void log_free();
 ZlogConfig *getZlogger();
 
-void log_log(int level, const char *file, int line, const char *fmt, ...);
+void log_log(int level, const char *file, int line, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 #if defined (Z_HTTP_PUBLISH_ENABLE)
   void initialize_cloud_log();
   int cloud_logging_set_lines(char * line);
