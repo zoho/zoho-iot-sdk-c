@@ -126,7 +126,8 @@ typedef struct
     char configTopic[64];
     char commandAckTopic[64];
     char configAckTopic[64];
-    char connectionStringBuff[256];
+    char connectionStringBuff[512];
+    char userConnectionParams[256];
 
     // Connection / reconnect state
     certsParseMode parse_mode;

@@ -282,6 +282,7 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
     memset(&iot_client->failedACK, 0, sizeof(ZfailedACK));
     memset(&iot_client->failedEvent, 0, sizeof(ZfailedEvent));
     iot_client->connectionStringBuff[0] = '\0';
+    iot_client->userConnectionParams[0] = '\0';
     if (pthread_mutex_init(&iot_client->lock, NULL) != 0) {
         log_error("[%s] Mutex initialization failed", iot_client->config.client_id);
         return ZFAILURE;
@@ -341,13 +342,39 @@ bool zclient_setPlatformName(char * platformName){
     return true;
 }
 
+static bool appendConnectionParam(char *buf, size_t cap, const char *key, const char *value)
+{
+    size_t used = strlen(buf);
+    size_t need = strlen(key) + 1 + strlen(value) + 1;
+    if (used + need >= cap)
+    {
+        return false;
+    }
+    snprintf(buf + used, cap - used, "%s=%s&", key, value);
+    return true;
+}
+
 void zclient_addConnectionParameter(ZohoIOTclient *client, char *connectionParamKey, char *connectionParamValue)
 {
-    size_t cap = sizeof(client->connectionStringBuff);
-    strncat(client->connectionStringBuff, connectionParamKey,   cap - strlen(client->connectionStringBuff) - 1);
-    strncat(client->connectionStringBuff, "=",                  cap - strlen(client->connectionStringBuff) - 1);
-    strncat(client->connectionStringBuff, connectionParamValue, cap - strlen(client->connectionStringBuff) - 1);
-    strncat(client->connectionStringBuff, "&",                  cap - strlen(client->connectionStringBuff) - 1);
+    if (client == NULL)
+    {
+        log_error("Client object can't be NULL");
+        return;
+    }
+    if (!isStringValid(connectionParamKey) || connectionParamValue == NULL)
+    {
+        log_error("[%s] Connection parameter key/value can't be NULL or empty", client->config.client_id);
+        return;
+    }
+    if (strpbrk(connectionParamKey, "&=?") != NULL || strpbrk(connectionParamValue, "&?") != NULL)
+    {
+        log_error("[%s] Connection parameter '%s' contains a reserved character (& = ?)", client->config.client_id, connectionParamKey);
+        return;
+    }
+    if (!appendConnectionParam(client->userConnectionParams, sizeof(client->userConnectionParams), connectionParamKey, connectionParamValue))
+    {
+        log_error("[%s] Connection parameter '%s' not added: no space left", client->config.client_id, connectionParamKey);
+    }
 }
 void addOsdetailstoConnectionParameters(ZohoIOTclient *client){
     char osname[50];
@@ -356,31 +383,44 @@ void addOsdetailstoConnectionParameters(ZohoIOTclient *client){
         log_error("[%s] failed to get os details", client->config.client_id);
         return;
     }
-    zclient_addConnectionParameter(client, "os_name", osname);
-    zclient_addConnectionParameter(client, "os_version", osversion);
+    appendConnectionParam(client->connectionStringBuff, sizeof(client->connectionStringBuff), "os_name", osname);
+    appendConnectionParam(client->connectionStringBuff, sizeof(client->connectionStringBuff), "os_version", osversion);
 }
 
 char *formConnectionString(ZohoIOTclient *client, char *username)
 {
+    char *buf = client->connectionStringBuff;
     size_t cap = sizeof(client->connectionStringBuff);
-    client->connectionStringBuff[0] = '\0';
-    strncat(client->connectionStringBuff, username, cap - 1);
-    strncat(client->connectionStringBuff, "?", cap - strlen(client->connectionStringBuff) - 1);
-    zclient_addConnectionParameter(client, "sdk_name", "zoho-iot-sdk-c");
-    zclient_addConnectionParameter(client, "sdk_version", Z_SDK_VERSION);
+    buf[0] = '\0';
+    strncat(buf, username, cap - 1);
+    strncat(buf, "?", cap - strlen(buf) - 1);
+    appendConnectionParam(buf, cap, "sdk_name", "zoho-iot-sdk-c");
+    appendConnectionParam(buf, cap, "sdk_version", Z_SDK_VERSION);
     if(isStringValid(agentName) && isStringValid(agentVersion)){
-        zclient_addConnectionParameter(client, "agent_name", agentName);
-        zclient_addConnectionParameter(client, "agent_version", agentVersion);
+        appendConnectionParam(buf, cap, "agent_name", agentName);
+        appendConnectionParam(buf, cap, "agent_version", agentVersion);
     }
     if(isStringValid(platform)){
-        zclient_addConnectionParameter(client, "agent_platform", platform);
+        appendConnectionParam(buf, cap, "agent_platform", platform);
     }
     addOsdetailstoConnectionParameters(client);
-    size_t len = strlen(client->connectionStringBuff);
-    if (len > 0 && client->connectionStringBuff[len - 1] == '&') {
-        client->connectionStringBuff[len - 1] = '\0';
+    size_t userLen = strlen(client->userConnectionParams);
+    if (userLen > 0)
+    {
+        if (strlen(buf) + userLen < cap)
+        {
+            strcat(buf, client->userConnectionParams);
+        }
+        else
+        {
+            log_warn("[%s] Connection string too long, application connection parameters not sent", client->config.client_id);
+        }
     }
-    return client->connectionStringBuff;
+    size_t len = strlen(buf);
+    if (len > 0 && buf[len - 1] == '&') {
+        buf[len - 1] = '\0';
+    }
+    return buf;
 }
 
 int validateClientState(ZohoIOTclient *client)
