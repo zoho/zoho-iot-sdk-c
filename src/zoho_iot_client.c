@@ -445,8 +445,8 @@ int zclient_connect(ZohoIOTclient *client)
     conn_opts.password = client->config.auth_token;
     MQTTClient_setCommandTimeout(client->mqtt_client,30);
     #if defined(Z_SECURE_CONNECTION)
+    MQTTClient_SSLOptions ssl_opts = MQTTClient_SSLOptions_initializer;
     if(TLS_MODE){
-        MQTTClient_SSLOptions ssl_opts = MQTTClient_SSLOptions_initializer;
         conn_opts.ssl = &ssl_opts;
         ssl_opts.keyStore = client->certs.client_cert;
         ssl_opts.trustStore = client->certs.ca_crt;
@@ -454,6 +454,8 @@ int zclient_connect(ZohoIOTclient *client)
         ssl_opts.privateKeyPassword = client->certs.cert_password;
         ssl_opts.ssl_error_cb = ssl_error_log;
         ssl_opts.ssl_error_context = NULL;
+        ssl_opts.enableServerCertAuth = 1;
+        ssl_opts.verify = 1;
     }
     #endif
     log_info("[%s] Connection paho connect", client->config.client_id);
@@ -1732,7 +1734,13 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
     }
     SSL_set_tlsext_host_name(ssl, hostname);
     X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
-    X509_VERIFY_PARAM_set1_host(param, hostname, 0);
+    if (X509_VERIFY_PARAM_set1_host(param, hostname, 0) != 1) {
+        log_error("Error setting hostname for certificate verification\n");
+        strcpy(responseMessage, "Error setting hostname for certificate verification");
+        BIO_free_all(bio);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
+    }
     BIO_set_conn_hostname(bio, host_with_port);
 
     // Perform the connection and TLS handshake

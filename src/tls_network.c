@@ -316,11 +316,6 @@ int NetworkConnectTLS(Network *n, char *addr, int port, certsParseMode mode, cha
             log_trace("Conf own_cert failed. return code = 0x%x", -rc);
             goto cleanup;
         }
-        if ((rc = mbedtls_ssl_set_hostname(&(n->ssl), addr)) != 0)
-        {
-            log_trace("Set hostname failed .return code = 0x%x", -rc);
-            goto cleanup;
-        }
     }
 #endif
     if ((rc = mbedtls_net_connect(&n->server_fd, addr, port_char, MBEDTLS_NET_PROTO_TCP)) != 0)
@@ -359,6 +354,11 @@ int NetworkConnectTLS(Network *n, char *addr, int port, certsParseMode mode, cha
     if ((rc = mbedtls_ssl_setup(&(n->ssl), &(n->conf))) != 0)
     {
         log_trace("ssl_setup failed.return code = 0x%x", -rc);
+        goto cleanup;
+    }
+    if ((rc = mbedtls_ssl_set_hostname(&(n->ssl), addr)) != 0)
+    {
+        log_trace("Set hostname failed .return code = 0x%x", -rc);
         goto cleanup;
     }
     while ((rc = mbedtls_ssl_handshake(&n->ssl)) != 0)
