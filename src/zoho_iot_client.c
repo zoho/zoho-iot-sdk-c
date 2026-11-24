@@ -1616,10 +1616,8 @@ cJSON* generateACKPayload(ZohoIOTclient *client, char* payload, ZcommandAckRespo
             if(cJSON_IsString(command_name_json) && command_name_json->valuestring != NULL)
             {
                 char *command_name = command_name_json->valuestring;
-                pthread_mutex_lock(&client->lock);
-                client->OTA_RECEIVED   = (strcmp(command_name, "Z_OTA") == 0);
-                client->CLOUD_LOGGING  = (strcmp(command_name, "Z_PUBLISH_DEVICE_LOGS") == 0);
-                pthread_mutex_unlock(&client->lock);
+                // OTA_RECEIVED / CLOUD_LOGGING are maintained by dispatchMessage() when a command is received.
+                // They must not be touched here: this function also builds the application's own ACKs.
                 if(strcmp(command_name,"Z_PUBLISH_DEVICE_LOGS")== 0)
                 {
                     #if defined(Z_HTTP_PUBLISH_ENABLE)

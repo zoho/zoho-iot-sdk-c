@@ -89,10 +89,20 @@ static void dispatchMessage(ZohoIOTclient *iot_client, char *topic, char *payloa
         spawnAckPublish(iot_client, iot_client->commandAckTopic, commandAckObject);
 
         ZcommandType type = classifyCommand(payload);
+        pthread_mutex_lock(&iot_client->lock);
+        iot_client->CLOUD_LOGGING = (type == CMD_DEVICE_LOGS);
+        if (type == CMD_OTA)
+        {
+            iot_client->OTA_RECEIVED = true;
+        }
+        pthread_mutex_unlock(&iot_client->lock);
         if (type == CMD_OTA)
         {
             log_info("[%s] Received OTA command. Handling OTA...", iot_client->config.client_id);
             handle_OTA(iot_client, payload);
+            pthread_mutex_lock(&iot_client->lock);
+            iot_client->OTA_RECEIVED = false;
+            pthread_mutex_unlock(&iot_client->lock);
             return;
         }
         if (type == CMD_DEVICE_LOGS && !cloudLoggingBusy(iot_client))
