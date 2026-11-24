@@ -973,7 +973,14 @@ int zclient_dispatchEventFromJSONString(ZohoIOTclient *client, char *eventType, 
     time_t curtime;
     char *payload = NULL;
     time(&curtime);
-    char *time_val = strtok(ctime(&curtime), "\n");
+    char timeBuf[32] = "";
+    char *timeSave = NULL;
+    ctime_r(&curtime, timeBuf);
+    char *time_val = strtok_r(timeBuf, "\n", &timeSave);
+    if (time_val == NULL)
+    {
+        time_val = "";
+    }
     cJSON *eventObject = cJSON_CreateObject();
     if (!isStringValid(eventType) || eventDescription == NULL)
     {
@@ -1373,7 +1380,13 @@ cJSON *addAssetNameTopayload(ZohoIOTclient *client, char *assetName)
     {
         cJSON *current = client->message.data;
         char *assetName_dup = strdup(assetName);
-        char *token = strtok(assetName_dup, ".");
+        if (assetName_dup == NULL)
+        {
+            log_error("[%s] Failed to allocate memory for asset name", client->config.client_id);
+            return client->message.data;
+        }
+        char *saveptr = NULL;   // strtok_r: strtok keeps global state that other threads would corrupt
+        char *token = strtok_r(assetName_dup, ".", &saveptr);
         while (token != NULL)
         {
             if (!cJSON_HasObjectItem(current, token))
@@ -1382,7 +1395,7 @@ cJSON *addAssetNameTopayload(ZohoIOTclient *client, char *assetName)
                 cJSON_AddItemToObject(current, token, new_obj);
             }
             current = cJSON_GetObjectItem(current, token);
-            token = strtok(NULL, ".");
+            token = strtok_r(NULL, ".", &saveptr);
         }
         free(assetName_dup); 
         return current;
