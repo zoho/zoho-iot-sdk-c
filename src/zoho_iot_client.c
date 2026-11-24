@@ -282,10 +282,16 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
     memset(&iot_client->failedACK, 0, sizeof(ZfailedACK));
     memset(&iot_client->failedEvent, 0, sizeof(ZfailedEvent));
     iot_client->connectionStringBuff[0] = '\0';
-    initMessageHandler(iot_client);
     if (pthread_mutex_init(&iot_client->lock, NULL) != 0) {
         log_error("[%s] Mutex initialization failed", iot_client->config.client_id);
         return ZFAILURE;
+    }
+    if (initMessageHandler(iot_client) != ZSUCCESS) {
+        log_error("[%s] Too many clients registered for message handling", iot_client->config.client_id);
+        #ifndef Z_PAHO_C
+        pthread_mutex_destroy(&iot_client->lock);
+        return ZFAILURE;
+        #endif
     }
     iot_client->current_state = INITIALIZED;
     log_info("[%s] Client Initialized!", iot_client->config.client_id);
@@ -1551,6 +1557,8 @@ int zclient_free(ZohoIOTclient *client)
         zclient_disconnect(client);
     }
 
+    deinitMessageHandler(client);
+
     #if defined(Z_PAHO_C)
         MQTTClient_destroy(&client->mqtt_client); 
     #endif
@@ -1921,7 +1929,9 @@ OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
 #endif
 
 void handle_cloud_logging(ZohoIOTclient *client, char *payload){
+    pthread_mutex_lock(&client->lock);
     client->cloud_logging_in_processing = true;
+    pthread_mutex_unlock(&client->lock);
     int command_response_code;
     char responseMessage[100] = "";
     #if defined(Z_HTTP_PUBLISH_ENABLE)
@@ -1937,7 +1947,9 @@ void handle_cloud_logging(ZohoIOTclient *client, char *payload){
         log_error("[%s] Http Publish is not enabled for cloud logging", client->config.client_id);
     #endif
     zclient_publishCommandAck(client,payload,command_response_code,responseMessage);
+    pthread_mutex_lock(&client->lock);
     client->cloud_logging_in_processing = false;
+    pthread_mutex_unlock(&client->lock);
 }
 
 void handle_OTA(ZohoIOTclient *client,char* payload)

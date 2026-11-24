@@ -3,7 +3,8 @@
 
 #include "zoho_iot_client.h"
 
-void initMessageHandler(ZohoIOTclient *client);
+int initMessageHandler(ZohoIOTclient *client);
+void deinitMessageHandler(ZohoIOTclient *client);
 void setCommandMessageHandler(ZohoIOTclient *client, SubscribeMessageHandler message_handler);
 void setConfigMessageHandler(ZohoIOTclient *client, SubscribeMessageHandler message_handler);
 #if defined(Z_PAHO_C)
