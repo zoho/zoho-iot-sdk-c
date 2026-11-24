@@ -1,4 +1,7 @@
 #!/bin/bash
+# Result of the OTA, read back by the application after it restarts. Kept outside /tmp (cleared on reboot).
+# Must match OTA_STATUS_FILE in the application source.
+STATUS_FILE="/zoho_iot_ota_status.txt"
 
 STAGING_DIR="$1"
 CORRELATION_ID="$2"
@@ -60,17 +63,18 @@ if [ ! $? -eq 0 ]; then
 fi
 
 # Remove the file if it exists
-if [ -f "/tmp/zoho_iot_ota_status.txt" ]; then
-    rm "/tmp/zoho_iot_ota_status.txt"
+if [ -f "$STATUS_FILE" ]; then
+    rm "$STATUS_FILE"
 fi
 
 log_message "Creating status file"
 # Create the file
-touch "/tmp/zoho_iot_ota_status.txt"
+touch "$STATUS_FILE"
 
 log_message "Appending correlation_id to status file"
 # Append the correlation_id to the file
-echo "$CORRELATION_ID" >> "/tmp/zoho_iot_ota_status.txt"
+echo "$CORRELATION_ID" >> "$STATUS_FILE"
+sync
 log_message "Correlation_id: $CORRELATION_ID"
 
 

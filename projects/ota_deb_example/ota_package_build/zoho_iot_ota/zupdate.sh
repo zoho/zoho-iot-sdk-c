@@ -1,4 +1,7 @@
 #!/bin/bash
+# Result of the OTA, read back by the application after it restarts. Kept outside /tmp (cleared on reboot).
+# Must match OTA_STATUS_FILE in the application source.
+STATUS_FILE="/zoho_iot_ota_status.txt"
 
 # Variables are defined in the parent script
 PACKAGE_NAME=
@@ -30,12 +33,14 @@ dpkg -i "$STAGING_DIR/zoho_iot_ota/$PACKAGE_NAME" >> "$LOG_FILE" 2>&1
 # Check the installation status
 if [ $? -eq 0 ]; then
     log_message "OTA successfull"
-    echo "success" >> "/tmp/zoho_iot_ota_status.txt"
-    echo "OTA successfull" >> "/tmp/zoho_iot_ota_status.txt"
+    echo "success" >> "$STATUS_FILE"
+    echo "OTA successfull" >> "$STATUS_FILE"
+    sync
 else
     log_message "OTA fail"
-    echo "fail" >> "/tmp/zoho_iot_ota_status.txt"
-    echo "OTA failed" >> "/tmp/zoho_iot_ota_status.txt"
+    echo "fail" >> "$STATUS_FILE"
+    echo "OTA failed" >> "$STATUS_FILE"
+    sync
 fi
 # Start the application
 log_message "Starting zoho_iot_deb.service"

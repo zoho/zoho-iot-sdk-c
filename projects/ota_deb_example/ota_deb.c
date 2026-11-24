@@ -342,13 +342,17 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
     }
 }
 
+// Written by zparent.sh / zupdate.sh. Deliberately not under /tmp: /tmp is cleared on reboot, which would lose the OTA
+// result. Must match STATUS_FILE in the OTA package scripts.
+#define OTA_STATUS_FILE "/zoho_iot_ota_status.txt"
+
 void check_OTA_state()
 {
-    if (access("/tmp/zoho_iot_ota_status.txt", F_OK) != -1)
+    if (access(OTA_STATUS_FILE, F_OK) != -1)
     {
         // Wait for 30 seconds to get the status file
         sleep(30);
-        FILE *fp = fopen("/tmp/zoho_iot_ota_status.txt", "r");
+        FILE *fp = fopen(OTA_STATUS_FILE, "r");
         if (fp == NULL)
         {
             log_error("Error in opening file");
@@ -399,7 +403,7 @@ void check_OTA_state()
         }
         fclose(fp);
         // Remove the status file
-        remove("/tmp/zoho_iot_ota_status.txt");
+        remove(OTA_STATUS_FILE);
         //remove log file if required
         //remove("/tmp/zoho_ota_parent.log");
         //remove("/tmp/zoho_ota_update.log");

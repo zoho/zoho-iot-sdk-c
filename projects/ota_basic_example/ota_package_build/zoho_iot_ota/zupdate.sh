@@ -1,4 +1,7 @@
 #!/bin/bash
+# Result of the OTA, read back by the application after it restarts. Kept outside /tmp (cleared on reboot).
+# Must match OTA_STATUS_FILE in the application source.
+STATUS_FILE="/zoho_iot_ota_status.txt"
 
 # Variables are defined in the parent script
 APPLICATION_NAME=
@@ -50,8 +53,9 @@ sleep 2
 #check if the service is stopped
 if [ "$(systemctl is-active "$APPLICATION_NAME.service")" = "active" ]; then
     log_message "OTA failed"
-    echo "fail" >> "/zoho_iot_ota_status.txt"
-    echo "OTA failed" >> "/zoho_iot_ota_status.txt"
+    echo "fail" >> "$STATUS_FILE"
+    echo "OTA failed" >> "$STATUS_FILE"
+    sync
     end_script
 fi
 
@@ -74,8 +78,9 @@ if [ "$(systemctl is-active "$APPLICATION_NAME.service")" = "active" ]; then
 
     # Write "success" to the file
     log_message "OTA successfull"
-    echo "success" >> "/tmp/zoho_iot_ota_status.txt"
-    echo "OTA successfull" >> "/tmp/zoho_iot_ota_status.txt"
+    echo "success" >> "$STATUS_FILE"
+    echo "OTA successfull" >> "$STATUS_FILE"
+    sync
 
     # Remove the backup application
     log_message "Removing backup $APPLICATION_NAME"
@@ -83,8 +88,9 @@ if [ "$(systemctl is-active "$APPLICATION_NAME.service")" = "active" ]; then
 else
     # Write "fail" to the file
     log_message "OTA failed rolling back"
-    echo "fail" >> "/tmp/zoho_iot_ota_status.txt"
-    echo "OTA failed rolling back" >> "/tmp/zoho_iot_ota_status.txt"
+    echo "fail" >> "$STATUS_FILE"
+    echo "OTA failed rolling back" >> "$STATUS_FILE"
+    sync
     
     # Roll back the application
     rm "$APPLICATION_PATH/$APPLICATION_NAME"
