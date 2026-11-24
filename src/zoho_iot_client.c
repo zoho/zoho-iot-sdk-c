@@ -156,6 +156,7 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         log_error("Client object is NULL");
         return ZFAILURE;
     }
+    memset(iot_client, 0, sizeof(*iot_client));
     #if(Z_USE_CLIENT_CERTS)
     if(!TLS_CLIENT_CERTS){
         if (!isStringValid(MQTTUserName) || !isStringValid(MQTTPassword))
