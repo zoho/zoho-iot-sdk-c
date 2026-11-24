@@ -100,20 +100,42 @@ int validateHash(const char *expectedHash, char *response)
     return 0;
 }
 
-// Extracting the package in root directory
-int extractPackage(char *response)
+// Package contents are extracted here
+#define OTA_STAGING_TEMPLATE "/root/.zoho_ota_staging.XXXXXX"
+
+#define OTA_STAGING_BUFSZ sizeof(OTA_STAGING_TEMPLATE)
+
+int extractPackage(char *stagingDir, char *response)
 {
     log_debug("Extracting package");
-    return executeShellCommand("tar -xzf /tmp/zoho_iot_ota.tar.gz -C /tmp/ 2>&1", response);
+    strcpy(stagingDir, OTA_STAGING_TEMPLATE);
+    if (mkdtemp(stagingDir) == NULL)
+    {
+        strcpy(response, "Failed to create OTA staging directory");
+        return -1;
+    }
+
+    char command[1200];
+    snprintf(command, sizeof(command),
+             "tar -xzf /tmp/zoho_iot_ota.tar.gz -C %s --no-same-owner --no-same-permissions 2>&1",
+             stagingDir);
+    if (executeShellCommand(command, response) != 0)
+    {
+        return -1;
+    }
+
+    snprintf(command, sizeof(command),
+             "chown -R root:root %s && chmod -R go-rwx %s 2>&1", stagingDir, stagingDir);
+    return executeShellCommand(command, response);
 }
 
-// Executing the zparent.sh for OTA
-int executeOTA(char *correlation_id, char *response)
+// Executing the zparent.sh for OTA.
+int executeOTA(char *stagingDir, char *correlation_id, char *response)
 {
     log_debug("Executing OTA");
-    char command[1000] = "/tmp/zoho_iot_ota/zparent.sh ";
-    strcat(command, correlation_id);
-    strcat(command, " 2>&1");
+    char command[1200];
+    snprintf(command, sizeof(command), "%s/zoho_iot_ota/zparent.sh %s %s 2>&1",
+             stagingDir, stagingDir, correlation_id);
     return executeShellCommand(command, response);
 }
 
@@ -128,6 +150,7 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
     log_info("OTA validity check : %d", validity_check);
     log_info("OTA correlation_id : %s", correlation_id);
     char response[SHELL_MAX_BUFFER_SIZE];
+    char stagingDir[OTA_STAGING_BUFSZ] = "";
     int rc = downloadPackage(url, response);
     if (rc != 0)
     {
@@ -154,7 +177,7 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
     }
     // clear response for next command
     memset(response, 0, sizeof(response));
-    rc = extractPackage(response);
+    rc = extractPackage(stagingDir, response);
     if (rc != 0)
     {
         log_error("OTA extraction failed : %s", response);
@@ -162,24 +185,34 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
         // remove the downloaded package
         executeShellCommand("rm -f /tmp/zoho_iot_ota.tar.gz", response);
+        if (stagingDir[0] != '\0')
+        {
+            char cleanupCmd[OTA_STAGING_BUFSZ + 20];
+            snprintf(cleanupCmd, sizeof(cleanupCmd), "rm -rf %s", stagingDir);
+            executeShellCommand(cleanupCmd, response);
+        }
         return;
     }
     // remove the source package since it is extracted
     executeShellCommand("rm -f /tmp/zoho_iot_ota.tar.gz", response);
     // clear response for next command
     memset(response, 0, sizeof(response));
+    char parentScriptPath[OTA_STAGING_BUFSZ + 32];
+    snprintf(parentScriptPath, sizeof(parentScriptPath), "%s/zoho_iot_ota/zparent.sh", stagingDir);
+    char cleanupCmd[OTA_STAGING_BUFSZ + 20];
+    snprintf(cleanupCmd, sizeof(cleanupCmd), "rm -rf %s", stagingDir);
     // check zparent.sh exists
-    if (access("/tmp/zoho_iot_ota/zparent.sh", F_OK) != -1)
+    if (access(parentScriptPath, F_OK) != -1)
     {
         // execute zparent.sh
-        rc = executeOTA(correlation_id, response);
+        rc = executeOTA(stagingDir, correlation_id, response);
         if (rc != 0)
         {
             log_error("OTA zparent.sh execution failed : %s", response);
             // publish OTA acknowledgment message
             zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
-            // remove the package directory
-            executeShellCommand("rm -rf /tmp/zoho_iot_ota", response);
+            // remove the staging directory
+            executeShellCommand(cleanupCmd, response);
             return;
         }
     }
@@ -188,8 +221,8 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
         log_error("zparent.sh not found");
         // publish OTA acknowledgment message
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, "zparent.sh not found in OTA package");
-        // remove the package directory
-        executeShellCommand("rm -rf /tmp/zoho_iot_ota", response);
+        // remove the staging directory
+        executeShellCommand(cleanupCmd, response);
         return;
     }
 }

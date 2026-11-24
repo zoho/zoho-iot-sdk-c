@@ -1,5 +1,14 @@
 #!/bin/bash
 
+STAGING_DIR="$1"
+CORRELATION_ID="$2"
+PACKAGE_DIR="$STAGING_DIR/zoho_iot_ota"
+
+if [ -z "$STAGING_DIR" ] || [ ! -d "$STAGING_DIR" ]; then
+    echo "Staging directory argument missing or invalid"
+    exit 1
+fi
+
 # Define variables
 # Your application name
 PACKAGE_NAME=zoho_iot_ota.deb
@@ -22,21 +31,30 @@ log_message() {
 log_message "Parent Script execution started."
 
 #Check if the application exists
-if [ ! -f "/tmp/zoho_iot_ota/$PACKAGE_NAME" ]; then
+if [ ! -f "$PACKAGE_DIR/$PACKAGE_NAME" ]; then
     log_message "$PACKAGE_NAME not found"
-    echo "/tmp/zoho_iot_ota/$PACKAGE_NAME not found"
+    echo "$PACKAGE_DIR/$PACKAGE_NAME not found"
     log_message "Parent Script execution ended."
     exit 1
 fi
 
 # Command to update the application name
-sed_command="sed -i \"s/PACKAGE_NAME=.*/PACKAGE_NAME=$PACKAGE_NAME/g\" /tmp/zoho_iot_ota/zupdate.sh"
-# Execute the command 
+sed_command="sed -i \"s/PACKAGE_NAME=.*/PACKAGE_NAME=$PACKAGE_NAME/g\" $PACKAGE_DIR/zupdate.sh"
+# Execute the command
 eval "$sed_command"
 # Check the status
 if [ ! $? -eq 0 ]; then
     echo "Failed to update package name"
     log_message "Failed to update package name"
+    log_message "Parent Script execution ended."
+    exit 1
+fi
+
+sed_command="sed -i \"s@STAGING_DIR=.*@STAGING_DIR=$STAGING_DIR@g\" $PACKAGE_DIR/zupdate.sh"
+eval "$sed_command"
+if [ ! $? -eq 0 ]; then
+    echo "Failed to update staging directory"
+    log_message "Failed to update staging directory"
     log_message "Parent Script execution ended."
     exit 1
 fi
@@ -52,15 +70,20 @@ touch "/tmp/zoho_iot_ota_status.txt"
 
 log_message "Appending correlation_id to status file"
 # Append the correlation_id to the file
-echo "$1" >> "/tmp/zoho_iot_ota_status.txt"
-log_message "Correlation_id: $1"
+echo "$CORRELATION_ID" >> "/tmp/zoho_iot_ota_status.txt"
+log_message "Correlation_id: $CORRELATION_ID"
 
 
 # Ensure application is executable
-chmod +x /tmp/zoho_iot_ota/$PACKAGE_NAME
+chmod +x "$PACKAGE_DIR/$PACKAGE_NAME"
+chmod +x "$PACKAGE_DIR/zoho_iot_ota.service"
+
+sed -i "s@^ExecStart=.*@ExecStart= $PACKAGE_DIR/zupdate.sh@" "$PACKAGE_DIR/zoho_iot_ota.service"
+sed -i "s@^WorkingDirectory=.*@WorkingDirectory= $PACKAGE_DIR@" "$PACKAGE_DIR/zoho_iot_ota.service"
 
 log_message "Starting zoho_iot_ota.service"
-cp /tmp/zoho_iot_ota/zoho_iot_ota.service /etc/systemd/system/
+cp "$PACKAGE_DIR/zoho_iot_ota.service" /etc/systemd/system/
+systemctl daemon-reload
 systemctl start zoho_iot_ota.service
 
 # Log message indicating zoho_iot_ota.service has been started

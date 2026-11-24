@@ -2,6 +2,7 @@
 
 # Variables are defined in the parent script
 PACKAGE_NAME=
+STAGING_DIR=
 
 # Define log file path
 LOG_FILE="/tmp/zoho_ota_update.log"
@@ -23,8 +24,8 @@ log_message "zoho ota Service execution started."
 log_message "Stopping zoho_iot_deb.service"
 systemctl stop zoho_iot_deb.service
 
-#install application
-dpkg -i $PACKAGE_NAME >> "$LOG_FILE" 2>&1
+#install application.
+dpkg -i "$STAGING_DIR/zoho_iot_ota/$PACKAGE_NAME" >> "$LOG_FILE" 2>&1
 
 # Check the installation status
 if [ $? -eq 0 ]; then
@@ -42,6 +43,8 @@ systemctl start zoho_iot_deb.service
 
 # Log script execution end
 log_message "Zoho ota Service execution ended."
-rm -rf /tmp/zoho_iot_ota
+if [ -n "$STAGING_DIR" ]; then
+    rm -rf "$STAGING_DIR"
+fi
 rm -rf /etc/systemd/system/zoho_iot_ota.service
 exit 0

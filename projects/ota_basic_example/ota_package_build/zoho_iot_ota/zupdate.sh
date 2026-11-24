@@ -4,6 +4,7 @@
 APPLICATION_NAME=
 APPLICATION_PATH=
 SLEEP_TIME=
+STAGING_DIR=
 
 # Define log file path
 LOG_FILE="/tmp/zoho_ota_update.log"
@@ -21,7 +22,9 @@ log_message() {
 #Function to end the script
 end_script() {
     log_message "Zoho ota Service execution ended."
-    rm -rf /tmp/zoho_iot_ota
+    if [ -n "$STAGING_DIR" ]; then
+        rm -rf "$STAGING_DIR"
+    fi
     rm -rf /etc/systemd/system/zoho_iot_ota.service
     exit 0
 }
@@ -56,9 +59,9 @@ fi
 log_message "Taking backup of $APPLICATION_NAME for rollback"
 mv "$APPLICATION_PATH/$APPLICATION_NAME" "$APPLICATION_PATH/$APPLICATION_NAME.backup"
 
-# Copy the new application to the application directory
+# Copy the new application to the application directory.
 log_message "Copying new $APPLICATION_NAME"
-cp "/tmp/zoho_iot_ota/$APPLICATION_NAME" "$APPLICATION_PATH/"
+cp "$STAGING_DIR/zoho_iot_ota/$APPLICATION_NAME" "$APPLICATION_PATH/"
 
 # Restart the service
 start_service
