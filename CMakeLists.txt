@@ -34,7 +34,7 @@ ENDIF()
 
 OPTION(Z_PAHO_C "Enable Paho C" ON)
 OPTION(Z_ENABLE_SHARED "Enable SHARED for DYNAMIC lib(.so)" OFF)
-OPTION(Z_ENABLE_TLS "Enable TLS for Secure connection" OFF)
+OPTION(Z_ENABLE_TLS "Enable TLS for Secure connection" ON)
 OPTION(Z_USE_CLIENT_CERTS "Use Client side Certs for Secure connection" OFF)
 
 #To enable unit test cases:
@@ -78,6 +78,15 @@ MESSAGE(STATUS "LOG LEVEL : " ${Z_LOG_LEVEL})
 MESSAGE(STATUS "GENERATE APPLICATION LOGS : " ${Z_ENABLE_LOGGING})
 MESSAGE(STATUS "HTTP_PUBLISH : " ${Z_HTTP_PUBLISH_ENABLE})
 MESSAGE(STATUS "Z_STATIC_OPENSSL: " ${Z_STATIC_OPENSSL})
+IF(NOT Z_ENABLE_TLS)
+    MESSAGE(WARNING "
+    Z_ENABLE_TLS is OFF: the SDK will connect to the broker over plain TCP (port 1883).
+    The MQTT username, password and all data are sent UNENCRYPTED and the broker is NOT authenticated.
+    Do not use this build in production. Re-run cmake with -DZ_ENABLE_TLS=ON.")
+ENDIF(NOT Z_ENABLE_TLS)
+IF(NOT Z_PAHO_C)
+    MESSAGE(WARNING "Z_PAHO_C is OFF: using the embedded MQTT client. Paho C (default) is the recommended transport.")
+ENDIF(NOT Z_PAHO_C)
 IF(Z_ENABLE_SHARED)
 MESSAGE(STATUS "BUILD TYPE: SHARED")
 ELSE()
