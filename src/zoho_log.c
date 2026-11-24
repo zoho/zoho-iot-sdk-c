@@ -427,13 +427,6 @@ ZlogConfig *getZlogger()
 #if defined(Z_HTTP_PUBLISH_ENABLE)
 cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_position) {
 
-    int lines_read = 0;
-    char buffer[LINE_SIZE];
-    int garbage_line_flag =0;
-    fseek(fp, 0, SEEK_END);
-    long long pointer_position = ftell(fp);
-    long long file_new_ending_position = ftell(fp);
-
     cJSON * log_json_array = cJSON_CreateArray();
     if (log_json_array == NULL) {
         log_error("Failed to create JSON array\n");
@@ -442,34 +435,84 @@ cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_positio
     log_debug("Lines requested to read by command: %d", num_lines);
     log_debug("Maximum bytes in a file allowed to read : %f KB", MAXIMUM_READ/1000.0);
 
-    while (pointer_position > 0 && lines_read < num_lines) {
-        fseek(fp, --pointer_position, SEEK_SET);
+    int lines_read = 0;
+    long long window_start = 0;
+    long long consumed_end = 0;
 
-        if((file_new_ending_position - pointer_position > MAXIMUM_READ) || (pointer_position < file_old_ending_position)){
-            break;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        cJSON_Delete(log_json_array);
+        return NULL;
+    }
+    long long file_end = ftell(fp);
+    // Lower bound: nothing that was already sent, and never more than MAXIMUM_READ bytes
+    long long lower = file_old_ending_position;
+    if (lower < 0 || lower > file_end) {
+        lower = 0;                                   // log was truncated/rotated: start over
+    }
+    if (file_end - lower > MAXIMUM_READ) {
+        lower = file_end - MAXIMUM_READ;
+    }
+    consumed_end = lower;
+    window_start = lower;
+
+    size_t win_len = (size_t)(file_end - lower);
+    char *buf = (win_len > 0) ? malloc(win_len + 1) : NULL;
+    if (buf != NULL) {
+        size_t got = 0;
+        if (fseek(fp, (long)lower, SEEK_SET) == 0) {
+            got = fread(buf, 1, win_len, fp);
         }
-        if (fgetc(fp) == '\n') {
-            // fgets(buffer, LINE_SIZE, fp);  //To read in reverse order
-            // if(garbage_line_flag == 0){
-            //     garbage_line_flag = 1;
-            // }
-            // else{
-            //     cJSON *string_json = cJSON_CreateString(buffer);
-            //     cJSON_AddItemToArray(log_json_array, string_json);
-            //     log_error("%s", buffer); // Print the line
-            // }
+        buf[got] = '\0';
+
+        size_t end = got;
+        while (end > 0 && buf[end - 1] != '\n') {
+            end--;
+        }
+
+        size_t start = 0;
+        int newlines = 0;
+        for (size_t i = end; i-- > 1;) {
+            if (buf[i - 1] == '\n' && ++newlines == num_lines) {
+                start = i;
+                break;
+            }
+        }
+        if (newlines < num_lines && lower > 0) {
+            int before = -1;
+            if (fseek(fp, (long)(lower - 1), SEEK_SET) == 0) {
+                before = fgetc(fp);
+            }
+            if (before != '\n') {
+                char *nl = memchr(buf, '\n', end);
+                start = (nl != NULL) ? (size_t)(nl - buf) + 1 : end;
+            }
+        }
+
+        size_t pos = start;
+        while (pos < end && lines_read < num_lines) {
+            char *nl = memchr(buf + pos, '\n', end - pos);
+            size_t len = (size_t)(nl - (buf + pos)) + 1;          // includes the '\n'
+            char saved = buf[pos + len];
+            buf[pos + len] = '\0';
+            cJSON *string_json = cJSON_CreateString(buf + pos);
+            buf[pos + len] = saved;
+            if (string_json == NULL) {
+                break;
+            }
+            cJSON_AddItemToArray(log_json_array, string_json);
             lines_read++;
+            pos += len;
         }
+        window_start = lower + (long long)start;
+        consumed_end = lower + (long long)end;
+        free(buf);
     }
+
+    ZcloudLog.file_new_ending_position = consumed_end;
     numberOfLinesRead = lines_read;
-    sizeOfLogRead = (file_new_ending_position - pointer_position)/1000;
-    log_info("Cloud logging : size of file readed : %lld", file_new_ending_position - pointer_position);
+    sizeOfLogRead = (long)((consumed_end - window_start)/1000);
+    log_info("Cloud logging : size of file readed : %lld", consumed_end - window_start);
     log_info("Cloud Logging: Actual number of lines_readed : %d", lines_read);
-    while((fgets(buffer, LINE_SIZE, fp) != NULL) && lines_read > 0){
-        cJSON *string_json = cJSON_CreateString(buffer);
-        cJSON_AddItemToArray(log_json_array, string_json);
-        lines_read--;
-    }
     char sizeLengthString [100];
     snprintf(sizeLengthString, sizeof(sizeLengthString), "Number of lines read: %d Size of log read: %ld KB",numberOfLinesRead,sizeOfLogRead);
     cJSON_AddItemToArray(log_json_array,cJSON_CreateString(sizeLengthString));
