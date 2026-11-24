@@ -394,12 +394,15 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
       log_set_fp(log_file);
     }
 
-    fprintf(Zlog.fp, "%s [%-5s] %s:%d: ", buf, level_names[level], file, line);
-    va_start(args, fmt);
-    vfprintf(Zlog.fp, fmt, args);
-    va_end(args);
-    fprintf(Zlog.fp, "\n");
-    fflush(Zlog.fp);
+    if (Zlog.fp)
+    {
+      fprintf(Zlog.fp, "%s [%-5s] %s:%d: ", buf, level_names[level], file, line);
+      va_start(args, fmt);
+      vfprintf(Zlog.fp, fmt, args);
+      va_end(args);
+      fprintf(Zlog.fp, "\n");
+      fflush(Zlog.fp);
+    }
   }
 
   /* Release lock */

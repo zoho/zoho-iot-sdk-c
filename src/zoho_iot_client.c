@@ -190,7 +190,7 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         return ZFAILURE;
     }
     #endif
-    Zconfig config = {"", "", "", "", 0};
+    Zconfig config = {NULL, NULL, "", "", 0};
     if (populateConfigObject(MQTTUserName, &config) == ZFAILURE)
     {
         log_error("MQTTUsername is Malformed.");
@@ -1492,7 +1492,7 @@ cJSON* generateACKPayload(ZohoIOTclient *client, char* payload, ZcommandAckRespo
             char *correlation_id = corr_item->valuestring;
             //check if the command is OTA
             cJSON *command_name_json = cJSON_GetObjectItem(commandMessage, "command_name");
-            if(command_name_json != NULL)
+            if(cJSON_IsString(command_name_json) && command_name_json->valuestring != NULL)
             {
                 char *command_name = command_name_json->valuestring;
                 pthread_mutex_lock(&client->lock);
@@ -1704,6 +1704,7 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         if (server_root_cert != NULL) {
             if (!SSL_CTX_load_verify_locations(ctx, server_root_cert, NULL)) {
                 log_error("Error loading CA certificate\n");
+                strcpy(responseMessage, "Error loading CA certificate");
                 SSL_CTX_free(ctx);
                 return ZFAILURE;
             }
@@ -1888,7 +1889,7 @@ int http_post_cloud_logging(ZohoIOTclient *client, char *payload,char * response
 
 OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
     OfflinePublishResponse *response = (OfflinePublishResponse *)malloc(sizeof(OfflinePublishResponse));
-    response->responseMessage = malloc(500);
+    response->responseMessage = calloc(1, 500);
     response->status = ZFAILURE;
     
     #if defined(Z_USE_CLIENT_CERTS)
@@ -1922,7 +1923,7 @@ OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
 void handle_cloud_logging(ZohoIOTclient *client, char *payload){
     client->cloud_logging_in_processing = true;
     int command_response_code;
-    char responseMessage[100];
+    char responseMessage[100] = "";
     #if defined(Z_HTTP_PUBLISH_ENABLE)
         if(http_post_cloud_logging(client, payload,responseMessage) == ZSUCCESS){
             command_response_code = SUCCESSFULLY_EXECUTED;

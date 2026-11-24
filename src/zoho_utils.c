@@ -62,39 +62,56 @@ int getRetryInterval(int curr_delay)
 
  }
 
+static void copyOsReleaseValue(const char *value, char *out, size_t outSize)
+{
+    size_t len = strcspn(value, "\r\n");
+    if (len >= 2 && (value[0] == '"' || value[0] == '\'') && value[len - 1] == value[0]) {
+        value++;
+        len -= 2;
+    } else if (len >= 1 && (value[0] == '"' || value[0] == '\'')) {
+        value++;
+        len--;
+    }
+    if (len > outSize - 1) {
+        len = outSize - 1;
+    }
+    memcpy(out, value, len);
+    out[len] = '\0';
+}
+
  bool getOsnameOsversion(char * osName, size_t osNameSize, char * osVersion, size_t osVersionSize){
 
     FILE *fp;
     char line[1024];
-    char *name = NULL;
-    char *version = NULL;
-    
+    bool name = false;
+    bool version = false;
+
+    if (osName == NULL || osNameSize == 0 || osVersion == NULL || osVersionSize == 0) {
+        return false;
+    }
+
     fp = fopen("/etc/os-release", "r");
     if (fp == NULL) {
         log_error("Error opening file");
         return false;
     }
 
-    while (fgets(line, 1024, fp) != NULL) {
-        if (strstr(line, "NAME=") == line) {
-            name = strchr(line, '"') + 1;
-            strtok(name, "\"\n");
-            strncpy(osName, name, osNameSize - 1);
-            osName[osNameSize - 1] = '\0';
-        } else if (strstr(line, "VERSION=") == line) {
-            version = strchr(line, '"') + 1;
-            strtok(version, "\"\n"); 
-            strncpy(osVersion, version, osVersionSize - 1);
-            osVersion[osVersionSize - 1] = '\0';
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        if (strncmp(line, "NAME=", 5) == 0) {
+            copyOsReleaseValue(line + 5, osName, osNameSize);
+            name = true;
+        } else if (strncmp(line, "VERSION=", 8) == 0) {
+            copyOsReleaseValue(line + 8, osVersion, osVersionSize);
+            version = true;
         }
-        if (name != NULL && version != NULL) {
+        if (name && version) {
             break;
         }
     }
 
     fclose(fp);
-    
-    if (name == NULL || version == NULL) {
+
+    if (!name || !version) {
       log_error("Error in finding os name and version");
       return false;
     }
