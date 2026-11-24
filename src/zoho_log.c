@@ -479,10 +479,18 @@ cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_positio
 
 void initialize_cloud_log()
 {
+  if (ZcloudLog.file != NULL) {
+      fclose(ZcloudLog.file);
+      ZcloudLog.file = NULL;
+  }
+  if (!Zlog.fileLog || Zlog.logPath == NULL || Zlog.logPrefix == NULL) {
+      log_debug("Cloud logging unavailable: file logging is disabled");
+      return;
+  }
   snprintf(ZcloudLog.currentLogFile, sizeof(ZcloudLog.currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
   ZcloudLog.file = fopen(ZcloudLog.currentLogFile, "r");
   if (ZcloudLog.file == NULL) {
-      log_error("Error opening file");
+      log_error("Error opening log file %s for cloud logging", ZcloudLog.currentLogFile);
       return ;
   }
   ZcloudLog.file_old_ending_position = 0;
