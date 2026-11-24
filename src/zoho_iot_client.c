@@ -8,6 +8,10 @@
 #include <string.h>
 #include <sys/time.h>
 #include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <netdb.h>
 #define MQTT_EMB_LOGGING
 
 char agentName[100] = "";
@@ -1731,6 +1735,67 @@ bool parse_http_response(const char* str) {
     return true;
 }
 
+#ifndef Z_HTTP_TIMEOUT_SEC
+#define Z_HTTP_TIMEOUT_SEC 30
+#endif
+
+static int tcp_connect_with_timeout(const char *host, const char *port, int timeoutSec)
+{
+    struct addrinfo hints;
+    struct addrinfo *res = NULL, *ai;
+    int fd = -1;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0)
+    {
+        return -1;
+    }
+    for (ai = res; ai != NULL && fd < 0; ai = ai->ai_next)
+    {
+        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s < 0)
+        {
+            continue;
+        }
+        int flags = fcntl(s, F_GETFL, 0);
+        fcntl(s, F_SETFL, flags | O_NONBLOCK);
+        int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
+        if (rc != 0 && errno == EINPROGRESS)
+        {
+            struct pollfd pfd = { .fd = s, .events = POLLOUT, .revents = 0 };
+            int pr;
+            do
+            {
+                pr = poll(&pfd, 1, timeoutSec * 1000);
+            } while (pr < 0 && errno == EINTR);
+            if (pr > 0)
+            {
+                int err = 0;
+                socklen_t len = sizeof(err);
+                if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0)
+                {
+                    rc = 0;
+                }
+            }
+        }
+        if (rc == 0)
+        {
+            struct timeval tv = { .tv_sec = timeoutSec, .tv_usec = 0 };
+            fcntl(s, F_SETFL, flags);   // back to blocking; the timeouts below bound every read/write
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            fd = s;
+        }
+        else
+        {
+            close(s);
+        }
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
 int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,char * responseMessage){
 
     SSL_CTX *ctx = NULL;
@@ -1749,8 +1814,6 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         const char *server_root_cert = client->certs.ca_crt;
     #endif
 
-    char host_with_port[100];
-    snprintf(host_with_port, sizeof(host_with_port), "%s:443", hostname);
     // Create SSL context
     ctx = SSL_CTX_new(SSLv23_client_method());
     if (ctx == NULL) {
@@ -1777,15 +1840,38 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         SSL_CTX_set_default_verify_paths(ctx);
     #endif
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-
-    // Create BIO connection
-    bio = BIO_new_ssl_connect(ctx);
-    if (bio == NULL) {
-        log_error( "Error creating BIO\n");
-        strcpy(responseMessage, "Error creating BIO");
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+#else
+    SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+#endif
+    int sockfd = tcp_connect_with_timeout(hostname, "443", Z_HTTP_TIMEOUT_SEC);
+    if (sockfd < 0) {
+        log_error( "Error connecting to server\n");
+        strcpy(responseMessage, "Error connecting to server");
         SSL_CTX_free(ctx);
         return ZFAILURE;
     }
+
+    // Create BIO connection
+    bio = BIO_new_ssl(ctx, 1);
+    if (bio == NULL) {
+        log_error( "Error creating BIO\n");
+        strcpy(responseMessage, "Error creating BIO");
+        close(sockfd);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
+    }
+    BIO *sockBio = BIO_new_socket(sockfd, BIO_CLOSE);
+    if (sockBio == NULL) {
+        log_error( "Error creating socket BIO\n");
+        strcpy(responseMessage, "Error creating BIO");
+        close(sockfd);
+        BIO_free_all(bio);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
+    }
+    bio = BIO_push(bio, sockBio);
     // SNI and hostname verification must be configured before BIO_do_connect
     BIO_get_ssl(bio, &ssl);
     if (!ssl) {
@@ -1804,10 +1890,9 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         SSL_CTX_free(ctx);
         return ZFAILURE;
     }
-    BIO_set_conn_hostname(bio, host_with_port);
 
-    // Perform the connection and TLS handshake
-    if (BIO_do_connect(bio) <= 0) {
+    // Perform the TLS handshake
+    if (BIO_do_handshake(bio) <= 0) {
         log_error( "Error connecting to server\n");
         strcpy(responseMessage, "Error connecting to server");
         BIO_free_all(bio);
@@ -1852,6 +1937,13 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         if (total >= 4 && memcmp(header_buf + total - 4, "\r\n\r\n", 4) == 0){
             break;
         }
+    }
+    if (strstr(header_buf, "\r\n\r\n") == NULL) {
+        log_error("No (complete) response from server\n");
+        strcpy(responseMessage, "No response from server");
+        BIO_free_all(bio);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
     }
     long content_length = -1;
     char *cl_ptr = strcasestr(header_buf, "content-length:");
@@ -1933,8 +2025,15 @@ int http_post_cloud_logging(ZohoIOTclient *client, char *payload,char * response
              "Host: %s\r\n"
              "Authorization: Bearer %s\r\n"
              "Content-Type: application/json\r\n"
+             "Connection: close\r\n"
              "Content-Length: %d\r\n\r\n",
              client_id, hostname, password, cloud_log_len);
+    if (strlen(request_url) >= sizeof(request_url) - 1) {
+        log_error("[%s] HTTP request header too long", client->config.client_id);
+        strcpy(responseMessage, "HTTP request header too long");
+        free(cloud_log_string);
+        return ZFAILURE;
+    }
 
     if(http_post(client,cloud_log_string,request_url,responseMessage) == ZSUCCESS){
     char successResponse[150];
@@ -1974,8 +2073,14 @@ OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
                        "POST /v1/iot/telemetry/import?device_id=%s&device_token=%s&allow_partial_import=true HTTP/1.1\r\n"
                        "Host: %s\r\n"
                        "Content-Type: application/json\r\n"
+                       "Connection: close\r\n"
                        "Content-Length: %zu\r\n\r\n",
                        client_id, password, hostname, strlen(payload));
+    if (ret < 0 || (size_t)ret >= sizeof(request_url)) {
+        log_error("[%s] HTTP request header too long", client->config.client_id);
+        strcpy(response->responseMessage, "HTTP request header too long");
+        return response;
+    }
     response->status =  http_post(client,payload,request_url,response->responseMessage);
     return response;
 
