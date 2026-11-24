@@ -35,7 +35,7 @@ typedef struct
 
 #if defined (Z_HTTP_PUBLISH_ENABLE)
 static struct {
-char currentLogFile[100];
+char currentLogFile[1024];
 FILE *file;
 long  file_new_ending_position;
 long file_old_ending_position;
