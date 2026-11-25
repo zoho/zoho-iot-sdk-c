@@ -8,12 +8,17 @@ APPLICATION_PATH=
 SLEEP_TIME=
 STAGING_DIR=
 
-# Define log file path
-LOG_FILE="/tmp/zoho_ota_update.log"
-if [ -f "$LOG_FILE" ]; then
-    rm "$LOG_FILE"
+LOG_DIR="/var/log/zoho-iot"
+LOG_FILE="$LOG_DIR/zoho_ota_update.log"
+if [ -L "$LOG_DIR" ] || { [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; } \
+   || ! (umask 077; mkdir -p "$LOG_DIR") \
+   || ! chown root:root "$LOG_DIR" || ! chmod 700 "$LOG_DIR"; then
+    LOG_FILE="/dev/null"
 fi
-touch "$LOG_FILE"
+if [ "$LOG_FILE" != "/dev/null" ]; then
+    rm -f "$LOG_FILE"
+    (umask 077; : > "$LOG_FILE")
+fi
 
 # Function to log messages
 log_message() {

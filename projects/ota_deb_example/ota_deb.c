@@ -403,8 +403,8 @@ void check_OTA_state()
         // Remove the status file
         remove(OTA_STATUS_FILE);
         //remove log file if required
-        //remove("/tmp/zoho_ota_parent.log");
-        //remove("/tmp/zoho_ota_update.log");
+        //remove("/var/log/zoho-iot/zoho_ota_parent.log");
+        //remove("/var/log/zoho-iot/zoho_ota_update.log");
     }
 }
 void message_command_handler(char * topic,char * payload)
