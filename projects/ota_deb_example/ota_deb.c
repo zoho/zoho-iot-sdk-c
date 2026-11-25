@@ -134,10 +134,10 @@ int downloadPackage(char *url, char *response, size_t responseSize)
         return -1;
     }
 
-    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)
+    if (strncmp(url, "https://", 8) != 0)
     {
-        log_error("OTA url has an unsupported scheme");
-        snprintf(response, responseSize, "OTA url must start with http:// or https://");
+        log_error("OTA url must use https");
+        snprintf(response, responseSize, "OTA url must start with https://");
         return -1;
     }
     for (const char *p = url; *p != '\0'; p++)
@@ -160,7 +160,7 @@ int downloadPackage(char *url, char *response, size_t responseSize)
     }
     snprintf(packagePath, sizeof(packagePath), "%s/package.tar.gz", downloadDir);
 
-    char *argv[] = {"wget", "-O", packagePath, url, NULL};
+    char *argv[] = {"wget", "--max-redirect=0", "-O", packagePath, url, NULL};
     log_debug("Downloading : %s", url);
     return executeCommand(argv, response, responseSize);
 }
