@@ -40,6 +40,10 @@ int executeCommand(char *const argv[], char *response, size_t responseSize)
     pid_t pid;
     posix_spawn_file_actions_t fa;
 
+    if (response == NULL || responseSize == 0)
+    {
+        return -1;
+    }
     response[0] = '\0';
     if (pipe(pipefd) != 0)
     {
