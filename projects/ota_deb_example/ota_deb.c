@@ -7,6 +7,8 @@
 #include <ctype.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <pthread.h>
+#include <time.h>
 
 extern char **environ;
 #if defined(Z_SECURE_CONNECTION)
@@ -266,8 +268,7 @@ int executeOTA(char *stagingDir, char *correlation_id, char *response, size_t re
     return executeCommand(argv, response, responseSize);
 }
 
-// OTA Callback function
-void message_OTA_handler(char *url, char *hash, bool validity_check, char *correlation_id)
+static bool processOTA(char *url, char *hash, bool validity_check, char *correlation_id)
 {
     //OTA will kill the existing process and start the new process, 
     //so take necessary action before starting the OTA process
@@ -285,7 +286,7 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
         // publish OTA acknowledgment message
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
         cleanupDownload();
-        return;
+        return false;
     }
     if (validity_check)
     {
@@ -298,7 +299,7 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
             zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
             // remove the downloaded package
             cleanupDownload();
-            return;
+            return false;
         }
     }
     rc = extractPackage(stagingDir, response, sizeof(response));
@@ -310,7 +311,7 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
         // remove the downloaded package and the staging directory
         cleanupDownload();
         removeStagingDir(stagingDir);
-        return;
+        return false;
     }
     // remove the source package since it is extracted
     cleanupDownload();
@@ -328,7 +329,7 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
             zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
             // remove the staging directory
             removeStagingDir(stagingDir);
-            return;
+            return false;
         }
     }
     else
@@ -338,8 +339,60 @@ void message_OTA_handler(char *url, char *hash, bool validity_check, char *corre
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, "zparent.sh not found in OTA package");
         // remove the staging directory
         removeStagingDir(stagingDir);
+        return false;
+    }
+    return true;
+}
+
+//OTA_HANDOFF_HOLD_SEC to keep two updates from overlapping.
+#define OTA_HANDOFF_HOLD_SEC 120
+static pthread_mutex_t otaLock = PTHREAD_MUTEX_INITIALIZER;
+static bool otaInProgress = false;
+static bool otaHandedOff = false;
+static struct timespec otaHandoffTime;
+
+static bool otaTryBegin(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    bool ok = false;
+    pthread_mutex_lock(&otaLock);
+    if (otaHandedOff && (now.tv_sec - otaHandoffTime.tv_sec) >= OTA_HANDOFF_HOLD_SEC)
+    {
+        otaHandedOff = false;
+    }
+    if (!otaInProgress && !otaHandedOff)
+    {
+        otaInProgress = true;
+        ok = true;
+    }
+    pthread_mutex_unlock(&otaLock);
+    return ok;
+}
+
+static void otaEnd(bool handedOff)
+{
+    pthread_mutex_lock(&otaLock);
+    otaInProgress = false;
+    if (handedOff)
+    {
+        otaHandedOff = true;
+        clock_gettime(CLOCK_MONOTONIC, &otaHandoffTime);
+    }
+    pthread_mutex_unlock(&otaLock);
+}
+
+// OTA Callback function
+void message_OTA_handler(char *url, char *hash, bool validity_check, char *correlation_id)
+{
+    if (!otaTryBegin())
+    {
+        log_error("OTA rejected, another OTA is already in progress");
+        zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, "Another OTA is already in progress");
         return;
     }
+    bool handedOff = processOTA(url, hash, validity_check, correlation_id);
+    otaEnd(handedOff);
 }
 
 #define OTA_STATUS_FILE "/zoho_iot_ota_status.txt"
