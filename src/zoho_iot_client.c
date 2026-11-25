@@ -2208,8 +2208,15 @@ OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
 
 void handle_cloud_logging(ZohoIOTclient *client, char *payload){
     pthread_mutex_lock(&client->lock);
+    bool alreadyRunning = client->cloud_logging_in_processing;
     client->cloud_logging_in_processing = true;
     pthread_mutex_unlock(&client->lock);
+    if (alreadyRunning)
+    {
+        log_error("[%s] Cloud logging is already in progress", client->config.client_id);
+        zclient_publishCommandAck(client, payload, EXECUTION_FAILURE, "Cloud logging is already in progress");
+        return;
+    }
     int command_response_code;
     char responseMessage[100] = "";
     #if defined(Z_HTTP_PUBLISH_ENABLE)

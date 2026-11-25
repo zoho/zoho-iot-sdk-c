@@ -108,14 +108,6 @@ static ZcommandType classifyCommand(const char *payload)
     return type;
 }
 
-static bool cloudLoggingBusy(ZohoIOTclient *client)
-{
-    pthread_mutex_lock(&client->lock);
-    bool busy = client->cloud_logging_in_processing;
-    pthread_mutex_unlock(&client->lock);
-    return busy;
-}
-
 static void dispatchMessage(ZohoIOTclient *iot_client, char *topic, char *payload)
 {
     if (strcmp(topic, iot_client->commandTopic) == 0)
@@ -142,7 +134,7 @@ static void dispatchMessage(ZohoIOTclient *iot_client, char *topic, char *payloa
             pthread_mutex_unlock(&iot_client->lock);
             return;
         }
-        if (type == CMD_DEVICE_LOGS && !cloudLoggingBusy(iot_client))
+        if (type == CMD_DEVICE_LOGS)
         {
             log_info("[%s] Received cloud logging command. Handling cloud logging...", iot_client->config.client_id);
             handle_cloud_logging(iot_client, payload);
