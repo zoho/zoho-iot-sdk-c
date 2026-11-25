@@ -2139,7 +2139,7 @@ int http_post_cloud_logging(ZohoIOTclient *client, char *payload,char * response
     char * client_id = client->config.client_id;
     char * password = client->config.auth_token;
     char request_url[1000];
-    snprintf(request_url,sizeof(request_url),
+    int ret = snprintf(request_url,sizeof(request_url),
              "POST /v1/iot/logs/import?device_id=%s HTTP/1.1\r\n"
              "Host: %s\r\n"
              "Authorization: Bearer %s\r\n"
@@ -2147,7 +2147,7 @@ int http_post_cloud_logging(ZohoIOTclient *client, char *payload,char * response
              "Connection: close\r\n"
              "Content-Length: %d\r\n\r\n",
              client_id, hostname, password, cloud_log_len);
-    if (strlen(request_url) >= sizeof(request_url) - 1) {
+    if (ret < 0 || (size_t)ret >= sizeof(request_url)) {
         log_error("[%s] HTTP request header too long", client->config.client_id);
         strcpy(responseMessage, "HTTP request header too long");
         free(cloud_log_string);
