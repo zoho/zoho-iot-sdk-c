@@ -12,6 +12,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <netdb.h>
+#include <limits.h>
+#include <time.h>
 #define MQTT_EMB_LOGGING
 
 char agentName[100] = "";
@@ -1843,7 +1845,11 @@ static int tcp_connect_with_timeout(const char *host, const char *port, int time
             continue;
         }
         int flags = fcntl(s, F_GETFL, 0);
-        fcntl(s, F_SETFL, flags | O_NONBLOCK);
+        if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0)
+        {
+            close(s);
+            continue;
+        }
         int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
         if (rc != 0 && errno == EINPROGRESS)
         {
@@ -1880,6 +1886,31 @@ static int tcp_connect_with_timeout(const char *host, const char *port, int time
     return fd;
 }
 
+static int bio_write_all(BIO *bio, const char *buf, size_t len)
+{
+    time_t deadline = time(NULL) + Z_HTTP_TIMEOUT_SEC;
+    size_t off = 0;
+    while (off < len)
+    {
+        size_t chunk = len - off;
+        if (chunk > INT_MAX)
+            chunk = INT_MAX;
+        int n = BIO_write(bio, buf + off, (int)chunk);
+        if (n > 0)
+        {
+            off += (size_t)n;
+            continue;
+        }
+        if (BIO_should_retry(bio) && time(NULL) < deadline)
+        {
+            usleep(10000);
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
 int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,char * responseMessage){
 
     SSL_CTX *ctx = NULL;
@@ -1899,7 +1930,11 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
     #endif
 
     // Create SSL context
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    ctx = SSL_CTX_new(TLS_client_method());
+#else
     ctx = SSL_CTX_new(SSLv23_client_method());
+#endif
     if (ctx == NULL) {
         log_error( "Error creating SSL context\n");
         strcpy(responseMessage, "Error creating SSL context");
@@ -1994,7 +2029,7 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
     int url_len = strlen(request_url);
     int len = strlen(publishPayload);
 
-    if(BIO_write(bio, request_url, url_len) <= 0) {
+    if(bio_write_all(bio, request_url, (size_t)url_len) != 0) {
         log_error( "Error sending POST request\n");
         strcpy(responseMessage, "Error sending POST request");
         BIO_free_all(bio);
@@ -2002,7 +2037,7 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         return ZFAILURE;
     }
 
-    if (BIO_write(bio, publishPayload, len) <= 0) {
+    if (bio_write_all(bio, publishPayload, (size_t)len) != 0) {
         log_error( "Error sending data\n");
         strcpy(responseMessage, "Error sending data");
         BIO_free_all(bio);
