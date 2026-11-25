@@ -82,8 +82,8 @@ sync
 log_message "Correlation_id: $CORRELATION_ID"
 
 
-# Ensure application is executable
-chmod +x "$PACKAGE_DIR/$PACKAGE_NAME"
+# Ensure the updater is executable (tar runs with --no-same-permissions, so the archive mode is not kept)
+chmod +x "$PACKAGE_DIR/zupdate.sh"
 chmod 0644 "$PACKAGE_DIR/zoho_iot_ota.service"
 
 sed -i "s@^ExecStart=.*@ExecStart= $PACKAGE_DIR/zupdate.sh@" "$PACKAGE_DIR/zoho_iot_ota.service"
