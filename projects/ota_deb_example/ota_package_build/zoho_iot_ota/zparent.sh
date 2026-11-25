@@ -84,7 +84,7 @@ log_message "Correlation_id: $CORRELATION_ID"
 
 # Ensure application is executable
 chmod +x "$PACKAGE_DIR/$PACKAGE_NAME"
-chmod +x "$PACKAGE_DIR/zoho_iot_ota.service"
+chmod 0644 "$PACKAGE_DIR/zoho_iot_ota.service"
 
 sed -i "s@^ExecStart=.*@ExecStart= $PACKAGE_DIR/zupdate.sh@" "$PACKAGE_DIR/zoho_iot_ota.service"
 sed -i "s@^WorkingDirectory=.*@WorkingDirectory= $PACKAGE_DIR@" "$PACKAGE_DIR/zoho_iot_ota.service"
