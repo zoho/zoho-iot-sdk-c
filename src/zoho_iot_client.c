@@ -323,9 +323,18 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         zclient_init_cleanup(iot_client);
         return ZFAILURE;
     }
+    iot_client->active_threads = 0;
+    if (pthread_mutex_init(&iot_client->threads_lock, NULL) != 0 || pthread_cond_init(&iot_client->threads_cond, NULL) != 0) {
+        log_error("[%s] Thread counter initialization failed", iot_client->config.client_id);
+        pthread_mutex_destroy(&iot_client->lock);
+        zclient_init_cleanup(iot_client);
+        return ZFAILURE;
+    }
     if (initMessageHandler(iot_client) != ZSUCCESS) {
         log_error("[%s] Too many clients registered for message handling", iot_client->config.client_id);
         #ifndef Z_PAHO_C
+        pthread_cond_destroy(&iot_client->threads_cond);
+        pthread_mutex_destroy(&iot_client->threads_lock);
         pthread_mutex_destroy(&iot_client->lock);
         zclient_init_cleanup(iot_client);
         return ZFAILURE;
@@ -1661,6 +1670,9 @@ cJSON* generateACKPayload(ZohoIOTclient *client, char* payload, ZcommandAckRespo
     cJSON_Delete(commandMessageArray);
     return NULL;
 }
+#ifndef Z_FREE_WAIT_SEC
+#define Z_FREE_WAIT_SEC 30
+#endif
 int zclient_free(ZohoIOTclient *client)
 {
     if (client == NULL)
@@ -1674,7 +1686,15 @@ int zclient_free(ZohoIOTclient *client)
         zclient_disconnect(client);
     }
 
+    // No new messages are dispatched after this point
     deinitMessageHandler(client);
+
+    // Detached ACK/dispatch threads still use the client (lock, config, mqtt client):
+    if (!clientWaitForThreads(client, Z_FREE_WAIT_SEC))
+    {
+        log_error("[%s] Message threads are still running after %d s, client not freed", client->config.client_id, Z_FREE_WAIT_SEC);
+        return ZFAILURE;
+    }
 
     #if defined(Z_PAHO_C)
         MQTTClient_destroy(&client->mqtt_client); 
@@ -1686,6 +1706,8 @@ int zclient_free(ZohoIOTclient *client)
     free(client->config.MqttUserName);
     free(client->config.mqttBuff);
     free(client->config.mqttReadBuff);
+    pthread_cond_destroy(&client->threads_cond);
+    pthread_mutex_destroy(&client->threads_lock);
     pthread_mutex_destroy(&client->lock);
     if(client->message.data != NULL)
     {

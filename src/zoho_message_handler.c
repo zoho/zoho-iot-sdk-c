@@ -1,6 +1,39 @@
 #include "zoho_message_handler.h"
 #include <pthread.h>
 #include <stdlib.h>
+#include <errno.h>
+#include <time.h>
+void clientThreadEnter(ZohoIOTclient *client)
+{
+    pthread_mutex_lock(&client->threads_lock);
+    client->active_threads++;
+    pthread_mutex_unlock(&client->threads_lock);
+}
+
+void clientThreadLeave(ZohoIOTclient *client)
+{
+    pthread_mutex_lock(&client->threads_lock);
+    if (--client->active_threads == 0)
+        pthread_cond_broadcast(&client->threads_cond);
+    pthread_mutex_unlock(&client->threads_lock);
+}
+
+bool clientWaitForThreads(ZohoIOTclient *client, int timeoutSec)
+{
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += timeoutSec;
+    pthread_mutex_lock(&client->threads_lock);
+    while (client->active_threads > 0)
+    {
+        if (pthread_cond_timedwait(&client->threads_cond, &client->threads_lock, &deadline) == ETIMEDOUT)
+            break;
+    }
+    bool done = (client->active_threads == 0);
+    pthread_mutex_unlock(&client->threads_lock);
+    return done;
+}
+
 typedef struct {
     ZohoIOTclient* client;
     char* topic;
@@ -9,10 +42,12 @@ typedef struct {
 
 static void* publishAckThread(void* arg) {
     PublishPayloadData* data = (PublishPayloadData*)arg;
-    publishMessage(data->client, data->topic, data->payload);
+    ZohoIOTclient *client = data->client;
+    publishMessage(client, data->topic, data->payload);
     free(data->payload);
     free(data->topic);
     free(data);
+    clientThreadLeave(client);
     return NULL;
 }
 
@@ -37,7 +72,9 @@ static void spawnAckPublish(ZohoIOTclient *client, const char *ackTopic, cJSON *
     data->topic = topic;
     data->payload = ack_payload;
     pthread_t thread;
+    clientThreadEnter(client);
     if (pthread_create(&thread, NULL, publishAckThread, (void*)data) != 0) {
+        clientThreadLeave(client);
         log_error("[%s] Failed to create ACK publish thread", client->config.client_id);
         free(ack_payload);
         free(topic);
@@ -151,6 +188,7 @@ static ZohoIOTclient *findClientByTopic(const char *topic)
         ZohoIOTclient *c = client_registry[i];
         if (strcmp(topic, c->commandTopic) == 0 || strcmp(topic, c->configTopic) == 0) {
             found = c;
+            clientThreadEnter(c);
             break;
         }
     }
@@ -214,6 +252,7 @@ void* subscribe_ack_function(void* arg) {
     free(args->topic);
     free(args->payload);
     free(args);
+    clientThreadLeave(iot_client);
     return NULL;
 }
 
@@ -246,7 +285,9 @@ int onMessageReceived(void *context, char *topicName, int topicLen, MQTTClient_m
     MQTTClient_free(topicName);
 
     pthread_t thread;
+    clientThreadEnter(client);
     if (pthread_create(&thread, NULL, subscribe_ack_function, args) != 0) {
+        clientThreadLeave(client);
         log_error("[%s] Failed to create message handler thread", client->config.client_id);
         free(topic);
         free(payload);
@@ -366,5 +407,6 @@ void processMessageReceived(MessageData *md)
 
     free(topic);
     free(payload);
+    clientThreadLeave(iot_client);
 }
 #endif

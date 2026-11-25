@@ -118,6 +118,9 @@ typedef struct
     ZclientCertificates certs;
 #endif
     pthread_mutex_t lock;
+    pthread_mutex_t threads_lock;
+    pthread_cond_t threads_cond;
+    int active_threads;
 
     // Client-specific topics
     char dataTopic[64];

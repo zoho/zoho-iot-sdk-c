@@ -5,6 +5,11 @@
 
 int initMessageHandler(ZohoIOTclient *client);
 void deinitMessageHandler(ZohoIOTclient *client);
+// Count the detached threads that use the client, so zclient_free() can wait for them
+void clientThreadEnter(ZohoIOTclient *client);
+void clientThreadLeave(ZohoIOTclient *client);
+// Returns true once no such thread is left, false if some are still running after timeoutSec
+bool clientWaitForThreads(ZohoIOTclient *client, int timeoutSec);
 void setCommandMessageHandler(ZohoIOTclient *client, SubscribeMessageHandler message_handler);
 void setConfigMessageHandler(ZohoIOTclient *client, SubscribeMessageHandler message_handler);
 #if defined(Z_PAHO_C)
