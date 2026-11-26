@@ -1,16 +1,32 @@
 #!/bin/bash
+# Result of the OTA, read back by the application after it restarts. Kept outside /tmp
+STATUS_FILE="/zoho_iot_ota_status.txt"
+
+STAGING_DIR="$1"
+CORRELATION_ID="$2"
+PACKAGE_DIR="$STAGING_DIR/zoho_iot_ota"
+
+if [ -z "$STAGING_DIR" ] || [ ! -d "$STAGING_DIR" ]; then
+    echo "Staging directory argument missing or invalid"
+    exit 1
+fi
 
 # Define variables
 # Your application name
 PACKAGE_NAME=zoho_iot_ota.deb
 
 
-# Define log file path
-LOG_FILE="/tmp/zoho_ota_parent.log"
-if [ -f "$LOG_FILE" ]; then
-    rm "$LOG_FILE"
+LOG_DIR="/var/log/zoho-iot"
+LOG_FILE="$LOG_DIR/zoho_ota_parent.log"
+if [ -L "$LOG_DIR" ] || { [ -e "$LOG_DIR" ] && [ ! -d "$LOG_DIR" ]; } \
+   || ! (umask 077; mkdir -p "$LOG_DIR") \
+   || ! chown root:root "$LOG_DIR" || ! chmod 700 "$LOG_DIR"; then
+    LOG_FILE="/dev/null"
 fi
-touch "$LOG_FILE"
+if [ "$LOG_FILE" != "/dev/null" ]; then
+    rm -f "$LOG_FILE"
+    (umask 077; : > "$LOG_FILE")
+fi
 
 # Function to log messages
 log_message() {
@@ -22,16 +38,16 @@ log_message() {
 log_message "Parent Script execution started."
 
 #Check if the application exists
-if [ ! -f "/tmp/zoho_iot_ota/$PACKAGE_NAME" ]; then
+if [ ! -f "$PACKAGE_DIR/$PACKAGE_NAME" ]; then
     log_message "$PACKAGE_NAME not found"
-    echo "/tmp/zoho_iot_ota/$PACKAGE_NAME not found"
+    echo "$PACKAGE_DIR/$PACKAGE_NAME not found"
     log_message "Parent Script execution ended."
     exit 1
 fi
 
 # Command to update the application name
-sed_command="sed -i \"s/PACKAGE_NAME=.*/PACKAGE_NAME=$PACKAGE_NAME/g\" /tmp/zoho_iot_ota/zupdate.sh"
-# Execute the command 
+sed_command="sed -i \"s/PACKAGE_NAME=.*/PACKAGE_NAME=$PACKAGE_NAME/g\" $PACKAGE_DIR/zupdate.sh"
+# Execute the command
 eval "$sed_command"
 # Check the status
 if [ ! $? -eq 0 ]; then
@@ -41,26 +57,41 @@ if [ ! $? -eq 0 ]; then
     exit 1
 fi
 
+sed_command="sed -i \"s@STAGING_DIR=.*@STAGING_DIR=$STAGING_DIR@g\" $PACKAGE_DIR/zupdate.sh"
+eval "$sed_command"
+if [ ! $? -eq 0 ]; then
+    echo "Failed to update staging directory"
+    log_message "Failed to update staging directory"
+    log_message "Parent Script execution ended."
+    exit 1
+fi
+
 # Remove the file if it exists
-if [ -f "/tmp/zoho_iot_ota_status.txt" ]; then
-    rm "/tmp/zoho_iot_ota_status.txt"
+if [ -f "$STATUS_FILE" ]; then
+    rm "$STATUS_FILE"
 fi
 
 log_message "Creating status file"
 # Create the file
-touch "/tmp/zoho_iot_ota_status.txt"
+touch "$STATUS_FILE"
 
 log_message "Appending correlation_id to status file"
 # Append the correlation_id to the file
-echo "$1" >> "/tmp/zoho_iot_ota_status.txt"
-log_message "Correlation_id: $1"
+echo "$CORRELATION_ID" >> "$STATUS_FILE"
+sync
+log_message "Correlation_id: $CORRELATION_ID"
 
 
-# Ensure application is executable
-chmod +x /tmp/zoho_iot_ota/$PACKAGE_NAME
+# Ensure the updater is executable (tar runs with --no-same-permissions, so the archive mode is not kept)
+chmod +x "$PACKAGE_DIR/zupdate.sh"
+chmod 0644 "$PACKAGE_DIR/zoho_iot_ota.service"
+
+sed -i "s@^ExecStart=.*@ExecStart= $PACKAGE_DIR/zupdate.sh@" "$PACKAGE_DIR/zoho_iot_ota.service"
+sed -i "s@^WorkingDirectory=.*@WorkingDirectory= $PACKAGE_DIR@" "$PACKAGE_DIR/zoho_iot_ota.service"
 
 log_message "Starting zoho_iot_ota.service"
-cp /tmp/zoho_iot_ota/zoho_iot_ota.service /etc/systemd/system/
+cp "$PACKAGE_DIR/zoho_iot_ota.service" /etc/systemd/system/
+systemctl daemon-reload
 systemctl start zoho_iot_ota.service
 
 # Log message indicating zoho_iot_ota.service has been started

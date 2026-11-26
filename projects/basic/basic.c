@@ -141,7 +141,7 @@ int main()
                 rc = zclient_addNumber(&client, "temperature", temperature);
                 rc = zclient_addNumber(&client, "humidity", humidity, "room1");
                 rc = zclient_addNumber(&client, "pressure", pressure, "room2");
-                rc = zclient_markDataPointAsError(&client, "mositure", "room2");
+                rc = zclient_markDataPointAsError(&client, "moisture", "room2");
                 rc = zclient_markDataPointAsError(&client, "air_quality");
                 rc = zclient_addString(&client, "status", "OK");
 

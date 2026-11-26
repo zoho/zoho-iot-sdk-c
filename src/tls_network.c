@@ -287,7 +287,7 @@ int linux_write(Network* n, unsigned char* buffer, int len, int timeout_ms)
 	if(rc == -1)
 	{
 		if(paho_debug){
-			log_error("Error in linux_write: %d", strerror(errno));
+			log_error("Error in linux_write: %s", strerror(errno));
 		}
 	}
 	#endif
@@ -307,18 +307,13 @@ int NetworkConnectTLS(Network *n, char *addr, int port, certsParseMode mode, cha
     if (rc != 0)
     {
         log_debug("Initializing TLS failed, rc=%d", rc);
-        return -1;
+        goto cleanup;
     }
 #if defined(Z_USE_CLIENT_CERTS)
     if(TLS_CLIENT_CERTS) {
         if ((rc = mbedtls_ssl_conf_own_cert(&n->conf, &n->clicert, &n->pkey)) != 0)
         {
             log_trace("Conf own_cert failed. return code = 0x%x", -rc);
-            goto cleanup;
-        }
-        if ((rc = mbedtls_ssl_set_hostname(&(n->ssl), addr)) != 0)
-        {
-            log_trace("Set hostname failed .return code = 0x%x", -rc);
             goto cleanup;
         }
     }
@@ -359,6 +354,11 @@ int NetworkConnectTLS(Network *n, char *addr, int port, certsParseMode mode, cha
     if ((rc = mbedtls_ssl_setup(&(n->ssl), &(n->conf))) != 0)
     {
         log_trace("ssl_setup failed.return code = 0x%x", -rc);
+        goto cleanup;
+    }
+    if ((rc = mbedtls_ssl_set_hostname(&(n->ssl), addr)) != 0)
+    {
+        log_trace("Set hostname failed .return code = 0x%x", -rc);
         goto cleanup;
     }
     while ((rc = mbedtls_ssl_handshake(&n->ssl)) != 0)
@@ -402,6 +402,12 @@ int NetworkConnectTLS(Network *n, char *addr, int port, certsParseMode mode, cha
     cleanup:
     mbedtls_net_free(&(n->server_fd));
     mbedtls_x509_crt_free(&(n->cacert));
+#if defined(Z_USE_CLIENT_CERTS)
+    if(TLS_CLIENT_CERTS) {
+        mbedtls_x509_crt_free(&(n->clicert));
+        mbedtls_pk_free(&(n->pkey));
+    }
+#endif
     mbedtls_ssl_free(&(n->ssl));
     mbedtls_ssl_config_free(&(n->conf));
     mbedtls_ctr_drbg_free(&(n->ctr_drbg));
@@ -417,10 +423,12 @@ int NetworkConnect(Network* n, char* addr, int port)
 	int rc = -1;
 	sa_family_t family = AF_INET;
 	struct addrinfo *result = NULL;
+	struct addrinfo *head = NULL;
 	struct addrinfo hints = {0, AF_UNSPEC, SOCK_STREAM, IPPROTO_TCP, 0, NULL, NULL, NULL};
 
 	if ((rc = getaddrinfo(addr, NULL, &hints, &result)) == 0)
 	{
+		head = result;
 		struct addrinfo* res = result;
 
 		/* prefer ip4 addresses */
@@ -443,7 +451,7 @@ int NetworkConnect(Network* n, char* addr, int port)
 		else
 			rc = -1;
 
-		freeaddrinfo(result);
+		freeaddrinfo(head);
 	}
 
 	if (rc == 0)

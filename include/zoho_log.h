@@ -35,7 +35,7 @@ typedef struct
 
 #if defined (Z_HTTP_PUBLISH_ENABLE)
 static struct {
-char currentLogFile[100];
+char currentLogFile[1024];
 FILE *file;
 long  file_new_ending_position;
 long file_old_ending_position;
@@ -96,7 +96,7 @@ void log_initialize(ZlogConfig *logConfig);
 void log_free();
 ZlogConfig *getZlogger();
 
-void log_log(int level, const char *file, int line, const char *fmt, ...);
+void log_log(int level, const char *file, int line, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 #if defined (Z_HTTP_PUBLISH_ENABLE)
   void initialize_cloud_log();
   int cloud_logging_set_lines(char * line);

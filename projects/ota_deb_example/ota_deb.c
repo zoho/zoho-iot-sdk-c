@@ -3,6 +3,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <ctype.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <pthread.h>
+#include <time.h>
+
+extern char **environ;
 #if defined(Z_SECURE_CONNECTION)
 #if defined(EMBED_MODE)
 #include "zclient_certificates.h"
@@ -24,35 +32,68 @@ ZohoIOTclient client;
 
 #define SHELL_MAX_BUFFER_SIZE 1024
 
-// executing shell command from c
-int executeShellCommand(char *command, char *response)
+int executeCommand(char *const argv[], char *response, size_t responseSize)
 {
+    int pipefd[2];
+    pid_t pid;
+    posix_spawn_file_actions_t fa;
 
-    FILE *fp;
-    fp = popen(command, "r");
-    if (fp == NULL)
+    if (response == NULL || responseSize == 0)
     {
-        log_error("Error in opening shell");
-        strcpy(response, "Error in opening shell");
         return -1;
     }
-    char shellBuffer[SHELL_MAX_BUFFER_SIZE] = "";
-    size_t bytesRead = fread(shellBuffer, 1, SHELL_MAX_BUFFER_SIZE - 1, fp); // last byte for null
-    if (bytesRead == 0 && !feof(fp))
+    response[0] = '\0';
+    if (pipe(pipefd) != 0)
     {
-        strcpy(response, "Error reading from pipe");
-        pclose(fp);
+        snprintf(response, responseSize, "Error creating pipe");
         return -1;
     }
-    shellBuffer[bytesRead] = '\0';
-    strcpy(response, shellBuffer);
-    int status = pclose(fp);
-    if (status != 0)
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&fa, pipefd[0]);
+    posix_spawn_file_actions_addclose(&fa, pipefd[1]);
+    int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(pipefd[1]);
+    if (rc != 0)
     {
+        snprintf(response, responseSize, "Error starting %s: %s", argv[0], strerror(rc));
+        close(pipefd[0]);
         return -1;
     }
 
-    return 0;
+    size_t used = 0;
+    char discard[256];
+    for (;;)
+    {
+        ssize_t n;
+        if (used < responseSize - 1)
+        {
+            n = read(pipefd[0], response + used, responseSize - 1 - used);
+            if (n > 0)
+            {
+                used += (size_t)n;
+            }
+        }
+        else
+        {
+            n = read(pipefd[0], discard, sizeof(discard)); // drain so the child never blocks
+        }
+        if (n > 0 || (n < 0 && errno == EINTR))
+        {
+            continue;
+        }
+        break;
+    }
+    response[used] = '\0';
+    close(pipefd[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+    {
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
 // OTA will be executed in the following sequence
@@ -62,145 +103,311 @@ int executeShellCommand(char *command, char *response)
 // 4. Execute the zparent.sh
 // 5. Publish the OTA acknowledgment message
 
-// Downloading the package from the given url
-int downloadPackage(char *url, char *response)
-{
+#define OTA_MAX_URL_LEN 2048
+#define OTA_MAX_HASH_LEN 128
 
+#define OTA_DOWNLOAD_DIR_TEMPLATE "/tmp/zoho_iot_ota.XXXXXX"
+static char downloadDir[sizeof(OTA_DOWNLOAD_DIR_TEMPLATE)] = "";
+static char packagePath[sizeof(OTA_DOWNLOAD_DIR_TEMPLATE) + 16] = "";
+
+static void cleanupDownload(void)
+{
+    if (downloadDir[0] == '\0')
+    {
+        return;
+    }
+    unlink(packagePath);
+    rmdir(downloadDir);
+    downloadDir[0] = '\0';
+    packagePath[0] = '\0';
+}
+
+// Downloading the package from the given url
+int downloadPackage(char *url, char *response, size_t responseSize)
+{
     if (url == NULL || strlen(url) <= 0)
     {
         log_error("OTA url null");
-        strcpy(response, "OTA url is null");
+        snprintf(response, responseSize, "OTA url is null");
+        return -1;
+    }
+    if (strlen(url) > OTA_MAX_URL_LEN)
+    {
+        log_error("OTA url too long");
+        snprintf(response, responseSize, "OTA url is too long");
         return -1;
     }
 
-    char command[1000] = "wget -O /tmp/zoho_iot_ota.tar.gz ";
-    strcat(command, url);
-    strcat(command, " 2>&1");
-    log_debug("Downloading : %s\n", command);
-    return executeShellCommand(command, response);
+    if (strncmp(url, "https://", 8) != 0)
+    {
+        log_error("OTA url must use https");
+        snprintf(response, responseSize, "OTA url must start with https://");
+        return -1;
+    }
+    for (const char *p = url; *p != '\0'; p++)
+    {
+        if (!isgraph((unsigned char)*p))
+        {
+            log_error("OTA url contains invalid characters");
+            snprintf(response, responseSize, "OTA url contains invalid characters");
+            return -1;
+        }
+    }
+
+    cleanupDownload();
+    snprintf(downloadDir, sizeof(downloadDir), "%s", OTA_DOWNLOAD_DIR_TEMPLATE);
+    if (mkdtemp(downloadDir) == NULL)
+    {
+        downloadDir[0] = '\0';
+        snprintf(response, responseSize, "Failed to create OTA download directory");
+        return -1;
+    }
+    snprintf(packagePath, sizeof(packagePath), "%s/package.tar.gz", downloadDir);
+
+    char *argv[] = {"wget", "--max-redirect=0", "-O", packagePath, url, NULL};
+    log_debug("Downloading : %s", url);
+    return executeCommand(argv, response, responseSize);
+}
+
+static int isHexString(const char *s, size_t maxLen)
+{
+    size_t len = (s == NULL) ? 0 : strlen(s);
+    return len > 0 && len <= maxLen && strspn(s, "0123456789abcdefABCDEF") == len;
 }
 
 // Validating the hash of the downloaded package
-int validateHash(const char *expectedHash, char *response)
+int validateHash(const char *expectedHash, char *response, size_t responseSize)
 {
     log_debug("Validating hash");
-    char hash[SHELL_MAX_BUFFER_SIZE] = "";
-    int rc = executeShellCommand("openssl sha256 /tmp/zoho_iot_ota.tar.gz | awk '{print $2}' | tr -d '\n' 2>&1", hash);
-    if (rc != 0)
+    if (!isHexString(expectedHash, OTA_MAX_HASH_LEN))
     {
-        strcpy(response, "Error calculating hash");
+        snprintf(response, responseSize, "Invalid hash received");
         return -1;
     }
-    if (strcmp(hash, expectedHash) != 0)
+    char output[SHELL_MAX_BUFFER_SIZE];
+    char *argv[] = {"openssl", "sha256", packagePath, NULL};
+    if (executeCommand(argv, output, sizeof(output)) != 0)
     {
-        sprintf(response, "Hash mismatch: expected %s, got %s", expectedHash, hash);
+        snprintf(response, responseSize, "Error calculating hash");
+        return -1;
+    }
+
+    char *eq = strrchr(output, '=');
+    if (eq == NULL)
+    {
+        snprintf(response, responseSize, "Error calculating hash");
+        return -1;
+    }
+    char *h = eq + 1;
+    while (*h == ' ')
+    {
+        h++;
+    }
+    size_t n = strspn(h, "0123456789abcdefABCDEF");
+    if (n == 0 || n > OTA_MAX_HASH_LEN)
+    {
+        snprintf(response, responseSize, "Error calculating hash");
+        return -1;
+    }
+    char hash[OTA_MAX_HASH_LEN + 1];
+    memcpy(hash, h, n);
+    hash[n] = '\0';
+    if (strcasecmp(hash, expectedHash) != 0)
+    {
+        snprintf(response, responseSize, "Hash mismatch: expected %s, got %s", expectedHash, hash);
         return -1;
     }
     return 0;
 }
 
-// Extracting the package in root directory
-int extractPackage(char *response)
+// Package contents are extracted here
+#define OTA_STAGING_TEMPLATE "/root/.zoho_ota_staging.XXXXXX"
+
+#define OTA_STAGING_BUFSZ sizeof(OTA_STAGING_TEMPLATE)
+
+static void removeStagingDir(const char *stagingDir)
+{
+    if (stagingDir[0] == '\0')
+    {
+        return;
+    }
+    char scratch[256];
+    char *argv[] = {"rm", "-rf", (char *)stagingDir, NULL};
+    executeCommand(argv, scratch, sizeof(scratch));
+}
+
+int extractPackage(char *stagingDir, char *response, size_t responseSize)
 {
     log_debug("Extracting package");
-    return executeShellCommand("tar -xzf /tmp/zoho_iot_ota.tar.gz -C /tmp/ 2>&1", response);
+    snprintf(stagingDir, OTA_STAGING_BUFSZ, "%s", OTA_STAGING_TEMPLATE);
+    if (mkdtemp(stagingDir) == NULL)
+    {
+        stagingDir[0] = '\0';
+        snprintf(response, responseSize, "Failed to create OTA staging directory");
+        return -1;
+    }
+
+    char *tarArgv[] = {"tar", "-xzf", packagePath, "-C", stagingDir, "--no-same-owner", "--no-same-permissions", NULL};
+    if (executeCommand(tarArgv, response, responseSize) != 0)
+    {
+        return -1;
+    }
+    char *chownArgv[] = {"chown", "-R", "root:root", stagingDir, NULL};
+    if (executeCommand(chownArgv, response, responseSize) != 0)
+    {
+        return -1;
+    }
+    char *chmodArgv[] = {"chmod", "-R", "go-rwx", stagingDir, NULL};
+    return executeCommand(chmodArgv, response, responseSize);
 }
 
-// Executing the zparent.sh for OTA
-int executeOTA(char *correlation_id, char *response)
+// Executing the zparent.sh for OTA.
+int executeOTA(char *stagingDir, char *correlation_id, char *response, size_t responseSize)
 {
     log_debug("Executing OTA");
-    char command[1000] = "/tmp/zoho_iot_ota/zparent.sh ";
-    strcat(command, correlation_id);
-    strcat(command, " 2>&1");
-    return executeShellCommand(command, response);
+    char script[OTA_STAGING_BUFSZ + 32];
+    snprintf(script, sizeof(script), "%s/zoho_iot_ota/zparent.sh", stagingDir);
+
+    char *argv[] = {script, stagingDir, correlation_id, NULL};
+    return executeCommand(argv, response, responseSize);
 }
 
-// OTA Callback function
-void message_OTA_handler(char *url, char *hash, bool validity_check, char *correlation_id)
+static bool processOTA(char *url, char *hash, bool validity_check, char *correlation_id)
 {
     //OTA will kill the existing process and start the new process, 
     //so take necessary action before starting the OTA process
 
     log_info("OTA url : %s", url);
-    log_info("OTA hash : %s", hash);
+    log_info("OTA hash : %s", hash ? hash : "(none)");
     log_info("OTA validity check : %d", validity_check);
     log_info("OTA correlation_id : %s", correlation_id);
-    char response[1000];
-    int rc = downloadPackage(url, response);
+    char response[SHELL_MAX_BUFFER_SIZE];
+    char stagingDir[OTA_STAGING_BUFSZ] = "";
+    int rc = downloadPackage(url, response, sizeof(response));
     if (rc != 0)
     {
         log_error("OTA download failed : %s", response);
         // publish OTA acknowledgment message
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
-        return;
+        cleanupDownload();
+        return false;
     }
-    // clear response for next command
-    memset(response, 0, sizeof(response));
     if (validity_check)
     {
         // validate hash
-        rc = validateHash(hash, response);
+        rc = validateHash(hash, response, sizeof(response));
         if (rc != 0)
         {
             log_error("OTA hash validation failed : %s", response);
             // publish OTA acknowledgment message
             zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
             // remove the downloaded package
-            executeShellCommand("rm -f /tmp/zoho_iot_ota.tar.gz", response);
-            return;
+            cleanupDownload();
+            return false;
         }
     }
-    // clear response for next command
-    memset(response, 0, sizeof(response));
-    rc = extractPackage(response);
+    rc = extractPackage(stagingDir, response, sizeof(response));
     if (rc != 0)
     {
         log_error("OTA extraction failed : %s", response);
         // publish OTA acknowledgment message
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
-        // remove the downloaded package
-        executeShellCommand("rm -f /tmp/zoho_iot_ota.tar.gz", response);
-        return;
+        // remove the downloaded package and the staging directory
+        cleanupDownload();
+        removeStagingDir(stagingDir);
+        return false;
     }
     // remove the source package since it is extracted
-    executeShellCommand("rm -f /tmp/zoho_iot_ota.tar.gz", response);
-    // clear response for next command
-    memset(response, 0, sizeof(response));
+    cleanupDownload();
+    char parentScriptPath[OTA_STAGING_BUFSZ + 32];
+    snprintf(parentScriptPath, sizeof(parentScriptPath), "%s/zoho_iot_ota/zparent.sh", stagingDir);
     // check zparent.sh exists
-    if (access("/tmp/zoho_iot_ota/zparent.sh", F_OK) != -1)
+    if (access(parentScriptPath, F_OK) != -1)
     {
         // execute zparent.sh
-        rc = executeOTA(correlation_id, response);
+        rc = executeOTA(stagingDir, correlation_id, response, sizeof(response));
         if (rc != 0)
         {
             log_error("OTA zparent.sh execution failed : %s", response);
             // publish OTA acknowledgment message
             zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, response);
-            // remove the package directory
-            executeShellCommand("rm -rf /tmp/zoho_iot_ota", response);
-            return;
+            // remove the staging directory
+            removeStagingDir(stagingDir);
+            return false;
         }
-        
     }
     else
     {
         log_error("zparent.sh not found");
         // publish OTA acknowledgment message
         zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, "zparent.sh not found in OTA package");
-        // remove the package directory
-        executeShellCommand("rm -rf /tmp/zoho_iot_ota", response);
+        // remove the staging directory
+        removeStagingDir(stagingDir);
+        return false;
+    }
+    return true;
+}
+
+//OTA_HANDOFF_HOLD_SEC to keep two updates from overlapping.
+#define OTA_HANDOFF_HOLD_SEC 120
+static pthread_mutex_t otaLock = PTHREAD_MUTEX_INITIALIZER;
+static bool otaInProgress = false;
+static bool otaHandedOff = false;
+static struct timespec otaHandoffTime;
+
+static bool otaTryBegin(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    bool ok = false;
+    pthread_mutex_lock(&otaLock);
+    if (otaHandedOff && (now.tv_sec - otaHandoffTime.tv_sec) >= OTA_HANDOFF_HOLD_SEC)
+    {
+        otaHandedOff = false;
+    }
+    if (!otaInProgress && !otaHandedOff)
+    {
+        otaInProgress = true;
+        ok = true;
+    }
+    pthread_mutex_unlock(&otaLock);
+    return ok;
+}
+
+static void otaEnd(bool handedOff)
+{
+    pthread_mutex_lock(&otaLock);
+    otaInProgress = false;
+    if (handedOff)
+    {
+        otaHandedOff = true;
+        clock_gettime(CLOCK_MONOTONIC, &otaHandoffTime);
+    }
+    pthread_mutex_unlock(&otaLock);
+}
+
+// OTA Callback function
+void message_OTA_handler(char *url, char *hash, bool validity_check, char *correlation_id)
+{
+    if (!otaTryBegin())
+    {
+        log_error("OTA rejected, another OTA is already in progress");
+        zclient_publishOTAAck(&client, correlation_id, EXECUTION_FAILURE, "Another OTA is already in progress");
         return;
     }
+    bool handedOff = processOTA(url, hash, validity_check, correlation_id);
+    otaEnd(handedOff);
 }
+
+#define OTA_STATUS_FILE "/zoho_iot_ota_status.txt"
 
 void check_OTA_state()
 {
-    if (access("/tmp/zoho_iot_ota_status.txt", F_OK) != -1)
+    if (access(OTA_STATUS_FILE, F_OK) != -1)
     {
         // Wait for 30 seconds to get the status file
         sleep(30);
-        FILE *fp = fopen("/tmp/zoho_iot_ota_status.txt", "r");
+        FILE *fp = fopen(OTA_STATUS_FILE, "r");
         if (fp == NULL)
         {
             log_error("Error in opening file");
@@ -251,10 +458,10 @@ void check_OTA_state()
         }
         fclose(fp);
         // Remove the status file
-        remove("/tmp/zoho_iot_ota_status.txt");
+        remove(OTA_STATUS_FILE);
         //remove log file if required
-        //remove("/tmp/zoho_ota_parent.log");
-        //remove("/tmp/zoho_ota_update.log");
+        //remove("/var/log/zoho-iot/zoho_ota_parent.log");
+        //remove("/var/log/zoho-iot/zoho_ota_update.log");
     }
 }
 void message_command_handler(char * topic,char * payload)

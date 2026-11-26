@@ -8,6 +8,12 @@
 #include <string.h>
 #include <sys/time.h>
 #include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <netdb.h>
+#include <limits.h>
+#include <time.h>
 #define MQTT_EMB_LOGGING
 
 char agentName[100] = "";
@@ -111,6 +117,23 @@ int populateConfigObject(char *MQTTUserName, Zconfig *config)
     return ZSUCCESS;
 }
 
+static void zclient_init_cleanup(ZohoIOTclient *c)
+{
+    free(c->config.hostname);
+    free(c->config.client_id);
+    free(c->config.MqttUserName);
+    free(c->config.auth_token);
+    cJSON_Delete(c->message.data);
+    cJSON_Delete(c->eventDataObject);
+#if defined(Z_SECURE_CONNECTION)
+    free(c->certs.ca_crt);
+    free(c->certs.client_cert);
+    free(c->certs.client_key);
+    free(c->certs.cert_password);
+#endif
+    memset(c, 0, sizeof(*c));
+}
+
 int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPassword, certsParseMode mode, char *ca_crt, char *client_cert, char *client_key, char *cert_password, ZlogConfig *logConfig)
 {
     static bool sdk_banner_printed = false;
@@ -156,6 +179,7 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         log_error("Client object is NULL");
         return ZFAILURE;
     }
+    memset(iot_client, 0, sizeof(*iot_client));
     #if(Z_USE_CLIENT_CERTS)
     if(!TLS_CLIENT_CERTS){
         if (!isStringValid(MQTTUserName) || !isStringValid(MQTTPassword))
@@ -190,17 +214,23 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         return ZFAILURE;
     }
     #endif
-    Zconfig config = {"", "", "", "", 0};
-    if (populateConfigObject(MQTTUserName, &config) == ZFAILURE)
+    Zconfig config = {NULL, NULL, "", "", 0};
+    char *trimmedUserName = trim(MQTTUserName);
+    if (trimmedUserName == NULL)
+    {
+        log_error("Failed to allocate memory for the username");
+        return ZFAILURE;
+    }
+    if (populateConfigObject(trimmedUserName, &config) == ZFAILURE)
     {
         log_error("MQTTUsername is Malformed.");
+        free(trimmedUserName);
         return ZFAILURE;
     }
     iot_client->ZretryInterval = MIN_RETRY_INTERVAL;
 
-    char *trimmedUserName = trim(MQTTUserName);
     cloneString(&config.MqttUserName, trimmedUserName);
-    cJSON_free(trimmedUserName);
+    free(trimmedUserName);
 
     #if defined(Z_USE_CLIENT_CERTS)
     if(!TLS_CLIENT_CERTS){
@@ -208,12 +238,18 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         cloneString(&config.auth_token, trimmedPassword);
         cJSON_free(trimmedPassword);
     }
+    else{
+        cloneString(&config.auth_token, "");
+    }
     #else
     char *trimmedPassword = trim(MQTTPassword);
     cloneString(&config.auth_token, trimmedPassword);
     cJSON_free(trimmedPassword);
     #endif
     
+    config.retry_limit = 5;
+    config.payload_size = DEFAULT_PAYLOAD_SIZE;
+    iot_client->config = config;
     log_debug("client_id:%s", config.client_id);
     log_debug("hostname:%s", config.hostname);
     if (snprintf(iot_client->dataTopic,       sizeof(iot_client->dataTopic),       "%s/%s%s", TOPIC_PRE, config.client_id, DATA_TOPIC)       >= (int)sizeof(iot_client->dataTopic)       ||
@@ -224,18 +260,17 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
         snprintf(iot_client->configAckTopic,  sizeof(iot_client->configAckTopic),  "%s/%s%s", TOPIC_PRE, config.client_id, CONFIG_ACK_TOPIC) >= (int)sizeof(iot_client->configAckTopic))
     {
         log_error("[%s] client_id is too long to build MQTT topic strings", config.client_id);
+        zclient_init_cleanup(iot_client);
         return ZFAILURE;
     }
 
-    config.retry_limit = 5;
-    config.payload_size = DEFAULT_PAYLOAD_SIZE;
-    iot_client->config = config;
     iot_client->parse_mode = mode;
 #if defined(Z_SECURE_CONNECTION)
     if(TLS_MODE){
         if (ca_crt == NULL || (mode == REFERENCE && access(ca_crt, F_OK) == -1))
         {
             log_error("[%s] RootCA file is not found/can't be accessed", iot_client->config.client_id);
+            zclient_init_cleanup(iot_client);
             return ZFAILURE;
         }
         iot_client->certs.ca_crt = strdup(ca_crt);
@@ -244,6 +279,7 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
             if (client_cert == NULL || client_key == NULL || cert_password == NULL || (mode == REFERENCE && (access(client_cert, F_OK) == -1)) || (mode == REFERENCE && (access(client_key, F_OK) == -1)))
             {
                 log_error("[%s] Client key or Client certificate is not found/can't be accessed", iot_client->config.client_id);
+                zclient_init_cleanup(iot_client);
                 return ZFAILURE;
             }
             iot_client->certs.client_cert = strdup(client_cert);
@@ -262,6 +298,7 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
     if (iot_client->message.data == NULL)
     {
         log_error("[%s] Can't create cJSON object", iot_client->config.client_id);
+        zclient_init_cleanup(iot_client);
         return ZFAILURE;
     }
 
@@ -282,10 +319,28 @@ int zclient_init(ZohoIOTclient *iot_client, char *MQTTUserName, char *MQTTPasswo
     memset(&iot_client->failedACK, 0, sizeof(ZfailedACK));
     memset(&iot_client->failedEvent, 0, sizeof(ZfailedEvent));
     iot_client->connectionStringBuff[0] = '\0';
-    initMessageHandler(iot_client);
+    iot_client->userConnectionParams[0] = '\0';
     if (pthread_mutex_init(&iot_client->lock, NULL) != 0) {
         log_error("[%s] Mutex initialization failed", iot_client->config.client_id);
+        zclient_init_cleanup(iot_client);
         return ZFAILURE;
+    }
+    iot_client->active_threads = 0;
+    if (pthread_mutex_init(&iot_client->threads_lock, NULL) != 0 || pthread_cond_init(&iot_client->threads_cond, NULL) != 0) {
+        log_error("[%s] Thread counter initialization failed", iot_client->config.client_id);
+        pthread_mutex_destroy(&iot_client->lock);
+        zclient_init_cleanup(iot_client);
+        return ZFAILURE;
+    }
+    if (initMessageHandler(iot_client) != ZSUCCESS) {
+        log_error("[%s] Too many clients registered for message handling", iot_client->config.client_id);
+        #ifndef Z_PAHO_C
+        pthread_cond_destroy(&iot_client->threads_cond);
+        pthread_mutex_destroy(&iot_client->threads_lock);
+        pthread_mutex_destroy(&iot_client->lock);
+        zclient_init_cleanup(iot_client);
+        return ZFAILURE;
+        #endif
     }
     iot_client->current_state = INITIALIZED;
     log_info("[%s] Client Initialized!", iot_client->config.client_id);
@@ -335,13 +390,39 @@ bool zclient_setPlatformName(char * platformName){
     return true;
 }
 
+static bool appendConnectionParam(char *buf, size_t cap, const char *key, const char *value)
+{
+    size_t used = strlen(buf);
+    size_t need = strlen(key) + 1 + strlen(value) + 1;
+    if (used + need >= cap)
+    {
+        return false;
+    }
+    snprintf(buf + used, cap - used, "%s=%s&", key, value);
+    return true;
+}
+
 void zclient_addConnectionParameter(ZohoIOTclient *client, char *connectionParamKey, char *connectionParamValue)
 {
-    size_t cap = sizeof(client->connectionStringBuff);
-    strncat(client->connectionStringBuff, connectionParamKey,   cap - strlen(client->connectionStringBuff) - 1);
-    strncat(client->connectionStringBuff, "=",                  cap - strlen(client->connectionStringBuff) - 1);
-    strncat(client->connectionStringBuff, connectionParamValue, cap - strlen(client->connectionStringBuff) - 1);
-    strncat(client->connectionStringBuff, "&",                  cap - strlen(client->connectionStringBuff) - 1);
+    if (client == NULL)
+    {
+        log_error("Client object can't be NULL");
+        return;
+    }
+    if (!isStringValid(connectionParamKey) || connectionParamValue == NULL)
+    {
+        log_error("[%s] Connection parameter key/value can't be NULL or empty", client->config.client_id);
+        return;
+    }
+    if (strpbrk(connectionParamKey, "&=?") != NULL || strpbrk(connectionParamValue, "&?") != NULL)
+    {
+        log_error("[%s] Connection parameter '%s' contains a reserved character (& = ?)", client->config.client_id, connectionParamKey);
+        return;
+    }
+    if (!appendConnectionParam(client->userConnectionParams, sizeof(client->userConnectionParams), connectionParamKey, connectionParamValue))
+    {
+        log_error("[%s] Connection parameter '%s' not added: no space left", client->config.client_id, connectionParamKey);
+    }
 }
 void addOsdetailstoConnectionParameters(ZohoIOTclient *client){
     char osname[50];
@@ -350,31 +431,44 @@ void addOsdetailstoConnectionParameters(ZohoIOTclient *client){
         log_error("[%s] failed to get os details", client->config.client_id);
         return;
     }
-    zclient_addConnectionParameter(client, "os_name", osname);
-    zclient_addConnectionParameter(client, "os_version", osversion);
+    appendConnectionParam(client->connectionStringBuff, sizeof(client->connectionStringBuff), "os_name", osname);
+    appendConnectionParam(client->connectionStringBuff, sizeof(client->connectionStringBuff), "os_version", osversion);
 }
 
 char *formConnectionString(ZohoIOTclient *client, char *username)
 {
+    char *buf = client->connectionStringBuff;
     size_t cap = sizeof(client->connectionStringBuff);
-    client->connectionStringBuff[0] = '\0';
-    strncat(client->connectionStringBuff, username, cap - 1);
-    strncat(client->connectionStringBuff, "?", cap - strlen(client->connectionStringBuff) - 1);
-    zclient_addConnectionParameter(client, "sdk_name", "zoho-iot-sdk-c");
-    zclient_addConnectionParameter(client, "sdk_version", Z_SDK_VERSION);
+    buf[0] = '\0';
+    strncat(buf, username, cap - 1);
+    strncat(buf, "?", cap - strlen(buf) - 1);
+    appendConnectionParam(buf, cap, "sdk_name", "zoho-iot-sdk-c");
+    appendConnectionParam(buf, cap, "sdk_version", Z_SDK_VERSION);
     if(isStringValid(agentName) && isStringValid(agentVersion)){
-        zclient_addConnectionParameter(client, "agent_name", agentName);
-        zclient_addConnectionParameter(client, "agent_version", agentVersion);
+        appendConnectionParam(buf, cap, "agent_name", agentName);
+        appendConnectionParam(buf, cap, "agent_version", agentVersion);
     }
     if(isStringValid(platform)){
-        zclient_addConnectionParameter(client, "agent_platform", platform);
+        appendConnectionParam(buf, cap, "agent_platform", platform);
     }
     addOsdetailstoConnectionParameters(client);
-    size_t len = strlen(client->connectionStringBuff);
-    if (len > 0 && client->connectionStringBuff[len - 1] == '&') {
-        client->connectionStringBuff[len - 1] = '\0';
+    size_t userLen = strlen(client->userConnectionParams);
+    if (userLen > 0)
+    {
+        if (strlen(buf) + userLen < cap)
+        {
+            strcat(buf, client->userConnectionParams);
+        }
+        else
+        {
+            log_warn("[%s] Connection string too long, application connection parameters not sent", client->config.client_id);
+        }
     }
-    return client->connectionStringBuff;
+    size_t len = strlen(buf);
+    if (len > 0 && buf[len - 1] == '&') {
+        buf[len - 1] = '\0';
+    }
+    return buf;
 }
 
 int validateClientState(ZohoIOTclient *client)
@@ -445,8 +539,8 @@ int zclient_connect(ZohoIOTclient *client)
     conn_opts.password = client->config.auth_token;
     MQTTClient_setCommandTimeout(client->mqtt_client,30);
     #if defined(Z_SECURE_CONNECTION)
+    MQTTClient_SSLOptions ssl_opts = MQTTClient_SSLOptions_initializer;
     if(TLS_MODE){
-        MQTTClient_SSLOptions ssl_opts = MQTTClient_SSLOptions_initializer;
         conn_opts.ssl = &ssl_opts;
         ssl_opts.keyStore = client->certs.client_cert;
         ssl_opts.trustStore = client->certs.ca_crt;
@@ -454,6 +548,8 @@ int zclient_connect(ZohoIOTclient *client)
         ssl_opts.privateKeyPassword = client->certs.cert_password;
         ssl_opts.ssl_error_cb = ssl_error_log;
         ssl_opts.ssl_error_context = NULL;
+        ssl_opts.enableServerCertAuth = 1;
+        ssl_opts.verify = 1;
     }
     #endif
     log_info("[%s] Connection paho connect", client->config.client_id);
@@ -915,6 +1011,11 @@ int zclient_dispatchEventFromJSONString(ZohoIOTclient *client, char *eventType, 
         log_debug("[%s] Can not dispatch, since connection is lost/not established", client->config.client_id);
         return ZFAILURE;
     }
+    if (!isStringValid(eventType) || eventDescription == NULL)
+    {
+        log_error("[%s] Can not dispatch Event with Empty EventType or Description.", client->config.client_id);
+        return ZFAILURE;
+    }
     cJSON *dataObject = cJSON_Parse(eventDataJSONString);
     if (dataObject == NULL)
     {
@@ -924,17 +1025,32 @@ int zclient_dispatchEventFromJSONString(ZohoIOTclient *client, char *eventType, 
     time_t curtime;
     char *payload = NULL;
     time(&curtime);
-    char *time_val = strtok(ctime(&curtime), "\n");
-    cJSON *eventObject = cJSON_CreateObject();
-    if (!isStringValid(eventType) || eventDescription == NULL)
+    char timeBuf[32] = "";
+    char *timeSave = NULL;
+    ctime_r(&curtime, timeBuf);
+    char *time_val = strtok_r(timeBuf, "\n", &timeSave);
+    if (time_val == NULL)
     {
-        log_error("[%s] Can not dispatch Event with Empty EventType or Description.", client->config.client_id);
+        time_val = "";
+    }
+    cJSON *eventObject = cJSON_CreateObject();
+    if (eventObject == NULL
+        || cJSON_AddStringToObject(eventObject, "event_type", eventType) == NULL
+        || cJSON_AddStringToObject(eventObject, "event_desc", eventDescription) == NULL
+        || cJSON_AddStringToObject(eventObject, "event_timestamp", time_val) == NULL)
+    {
+        log_error("[%s] Can not dispatch Event: out of memory", client->config.client_id);
+        cJSON_Delete(eventObject);
+        cJSON_Delete(dataObject);
         return ZFAILURE;
     }
-    cJSON_AddStringToObject(eventObject, "event_type", eventType);
-    cJSON_AddStringToObject(eventObject, "event_desc", eventDescription);
-    cJSON_AddStringToObject(eventObject, "event_timestamp", time_val);
-    cJSON_AddItemToObject(eventObject, "event_data", dataObject);
+    if (!cJSON_AddItemToObject(eventObject, "event_data", dataObject))
+    {
+        log_error("[%s] Can not dispatch Event: out of memory", client->config.client_id);
+        cJSON_Delete(eventObject);
+        cJSON_Delete(dataObject);
+        return ZFAILURE;
+    }
     if (!isStringValid(assetName))
     {
         payload = cJSON_Print(eventObject);
@@ -945,6 +1061,12 @@ int zclient_dispatchEventFromJSONString(ZohoIOTclient *client, char *eventType, 
         cJSON_AddItemReferenceToObject(eventDispatchObject, assetName, eventObject);
         payload = cJSON_Print(eventDispatchObject);
         cJSON_Delete(eventDispatchObject);
+    }
+    if (payload == NULL)
+    {
+        log_error("[%s] Can not dispatch Event: failed to serialize the payload", client->config.client_id);
+        cJSON_Delete(eventObject);
+        return ZFAILURE;
     }
     rc = publishMessage(client, client->eventTopic, payload);
     
@@ -999,6 +1121,12 @@ int zclient_publishCommandAck(ZohoIOTclient *client, char *payload, ZcommandAckR
     }
     char *command_ack_payload = NULL;
     command_ack_payload = cJSON_Print(Ack_payload);
+    if (command_ack_payload == NULL)
+    {
+        log_error("[%s] Error on serializing command Acknowledgement", client->config.client_id);
+        cJSON_Delete(Ack_payload);
+        return ZFAILURE;
+    }
     rc = publishMessage(client, client->commandAckTopic, command_ack_payload);
     if (rc == ZSUCCESS)
     {
@@ -1043,6 +1171,12 @@ int zclient_publishConfigAck(ZohoIOTclient *client, char *payload, ZcommandAckRe
     }
     char *config_ack_payload = NULL;
     config_ack_payload = cJSON_Print(Ack_payload);
+    if (config_ack_payload == NULL)
+    {
+        log_error("[%s] Error on serializing config Acknowledgement", client->config.client_id);
+        cJSON_Delete(Ack_payload);
+        return ZFAILURE;
+    }
     rc = publishMessage(client, client->configAckTopic, config_ack_payload);
     if (rc == ZSUCCESS)
     {
@@ -1324,7 +1458,13 @@ cJSON *addAssetNameTopayload(ZohoIOTclient *client, char *assetName)
     {
         cJSON *current = client->message.data;
         char *assetName_dup = strdup(assetName);
-        char *token = strtok(assetName_dup, ".");
+        if (assetName_dup == NULL)
+        {
+            log_error("[%s] Failed to allocate memory for asset name", client->config.client_id);
+            return client->message.data;
+        }
+        char *saveptr = NULL;
+        char *token = strtok_r(assetName_dup, ".", &saveptr);
         while (token != NULL)
         {
             if (!cJSON_HasObjectItem(current, token))
@@ -1333,7 +1473,7 @@ cJSON *addAssetNameTopayload(ZohoIOTclient *client, char *assetName)
                 cJSON_AddItemToObject(current, token, new_obj);
             }
             current = cJSON_GetObjectItem(current, token);
-            token = strtok(NULL, ".");
+            token = strtok_r(NULL, ".", &saveptr);
         }
         free(assetName_dup); 
         return current;
@@ -1490,13 +1630,9 @@ cJSON* generateACKPayload(ZohoIOTclient *client, char* payload, ZcommandAckRespo
             char *correlation_id = corr_item->valuestring;
             //check if the command is OTA
             cJSON *command_name_json = cJSON_GetObjectItem(commandMessage, "command_name");
-            if(command_name_json != NULL)
+            if(cJSON_IsString(command_name_json) && command_name_json->valuestring != NULL)
             {
                 char *command_name = command_name_json->valuestring;
-                pthread_mutex_lock(&client->lock);
-                client->OTA_RECEIVED   = (strcmp(command_name, "Z_OTA") == 0);
-                client->CLOUD_LOGGING  = (strcmp(command_name, "Z_PUBLISH_DEVICE_LOGS") == 0);
-                pthread_mutex_unlock(&client->lock);
                 if(strcmp(command_name,"Z_PUBLISH_DEVICE_LOGS")== 0)
                 {
                     #if defined(Z_HTTP_PUBLISH_ENABLE)
@@ -1536,6 +1672,9 @@ cJSON* generateACKPayload(ZohoIOTclient *client, char* payload, ZcommandAckRespo
     cJSON_Delete(commandMessageArray);
     return NULL;
 }
+#ifndef Z_FREE_WAIT_SEC
+#define Z_FREE_WAIT_SEC 30
+#endif
 int zclient_free(ZohoIOTclient *client)
 {
     if (client == NULL)
@@ -1549,18 +1688,28 @@ int zclient_free(ZohoIOTclient *client)
         zclient_disconnect(client);
     }
 
+    // No new messages are dispatched after this point
+    deinitMessageHandler(client);
+
+    // Detached ACK/dispatch threads still use the client (lock, config, mqtt client):
+    if (!clientWaitForThreads(client, Z_FREE_WAIT_SEC))
+    {
+        log_error("[%s] Message threads are still running after %d s, client not freed", client->config.client_id, Z_FREE_WAIT_SEC);
+        return ZFAILURE;
+    }
+
     #if defined(Z_PAHO_C)
         MQTTClient_destroy(&client->mqtt_client); 
     #endif
 
     free(client->config.hostname);
     free(client->config.client_id);
-    #ifndef Z_USE_CLIENT_CERTS
-        free(client->config.auth_token);
-    #endif
+    free(client->config.auth_token);
     free(client->config.MqttUserName);
     free(client->config.mqttBuff);
     free(client->config.mqttReadBuff);
+    pthread_cond_destroy(&client->threads_cond);
+    pthread_mutex_destroy(&client->threads_lock);
     pthread_mutex_destroy(&client->lock);
     if(client->message.data != NULL)
     {
@@ -1573,6 +1722,11 @@ int zclient_free(ZohoIOTclient *client)
     if(client->failedACK.ackPayload != NULL)
     {
         cJSON_Delete(client->failedACK.ackPayload);
+    }
+    if(client->failedEvent.eventPayload != NULL)
+    {
+        cJSON_Delete(client->failedEvent.eventPayload);
+        client->failedEvent.eventPayload = NULL;
     }
     #if defined(Z_SECURE_CONNECTION)
     if(TLS_MODE){
@@ -1667,6 +1821,96 @@ bool parse_http_response(const char* str) {
     return true;
 }
 
+#ifndef Z_HTTP_TIMEOUT_SEC
+#define Z_HTTP_TIMEOUT_SEC 30
+#endif
+
+static int tcp_connect_with_timeout(const char *host, const char *port, int timeoutSec)
+{
+    struct addrinfo hints;
+    struct addrinfo *res = NULL, *ai;
+    int fd = -1;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) != 0)
+    {
+        return -1;
+    }
+    for (ai = res; ai != NULL && fd < 0; ai = ai->ai_next)
+    {
+        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s < 0)
+        {
+            continue;
+        }
+        int flags = fcntl(s, F_GETFL, 0);
+        if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0)
+        {
+            close(s);
+            continue;
+        }
+        int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
+        if (rc != 0 && errno == EINPROGRESS)
+        {
+            struct pollfd pfd = { .fd = s, .events = POLLOUT, .revents = 0 };
+            int pr;
+            do
+            {
+                pr = poll(&pfd, 1, timeoutSec * 1000);
+            } while (pr < 0 && errno == EINTR);
+            if (pr > 0)
+            {
+                int err = 0;
+                socklen_t len = sizeof(err);
+                if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0)
+                {
+                    rc = 0;
+                }
+            }
+        }
+        if (rc == 0)
+        {
+            struct timeval tv = { .tv_sec = timeoutSec, .tv_usec = 0 };
+            fcntl(s, F_SETFL, flags);
+            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            fd = s;
+        }
+        else
+        {
+            close(s);
+        }
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+static int bio_write_all(BIO *bio, const char *buf, size_t len)
+{
+    time_t deadline = time(NULL) + Z_HTTP_TIMEOUT_SEC;
+    size_t off = 0;
+    while (off < len)
+    {
+        size_t chunk = len - off;
+        if (chunk > INT_MAX)
+            chunk = INT_MAX;
+        int n = BIO_write(bio, buf + off, (int)chunk);
+        if (n > 0)
+        {
+            off += (size_t)n;
+            continue;
+        }
+        if (BIO_should_retry(bio) && time(NULL) < deadline)
+        {
+            usleep(10000);
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
 int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,char * responseMessage){
 
     SSL_CTX *ctx = NULL;
@@ -1685,10 +1929,12 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         const char *server_root_cert = client->certs.ca_crt;
     #endif
 
-    char host_with_port[100];
-    snprintf(host_with_port, sizeof(host_with_port), "%s:443", hostname);
     // Create SSL context
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    ctx = SSL_CTX_new(TLS_client_method());
+#else
     ctx = SSL_CTX_new(SSLv23_client_method());
+#endif
     if (ctx == NULL) {
         log_error( "Error creating SSL context\n");
         strcpy(responseMessage, "Error creating SSL context");
@@ -1702,6 +1948,7 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         if (server_root_cert != NULL) {
             if (!SSL_CTX_load_verify_locations(ctx, server_root_cert, NULL)) {
                 log_error("Error loading CA certificate\n");
+                strcpy(responseMessage, "Error loading CA certificate");
                 SSL_CTX_free(ctx);
                 return ZFAILURE;
             }
@@ -1712,15 +1959,38 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         SSL_CTX_set_default_verify_paths(ctx);
     #endif
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-
-    // Create BIO connection
-    bio = BIO_new_ssl_connect(ctx);
-    if (bio == NULL) {
-        log_error( "Error creating BIO\n");
-        strcpy(responseMessage, "Error creating BIO");
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+#else
+    SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1);
+#endif
+    int sockfd = tcp_connect_with_timeout(hostname, "443", Z_HTTP_TIMEOUT_SEC);
+    if (sockfd < 0) {
+        log_error( "Error connecting to server\n");
+        strcpy(responseMessage, "Error connecting to server");
         SSL_CTX_free(ctx);
         return ZFAILURE;
     }
+
+    // Create BIO connection
+    bio = BIO_new_ssl(ctx, 1);
+    if (bio == NULL) {
+        log_error( "Error creating BIO\n");
+        strcpy(responseMessage, "Error creating BIO");
+        close(sockfd);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
+    }
+    BIO *sockBio = BIO_new_socket(sockfd, BIO_CLOSE);
+    if (sockBio == NULL) {
+        log_error( "Error creating socket BIO\n");
+        strcpy(responseMessage, "Error creating BIO");
+        close(sockfd);
+        BIO_free_all(bio);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
+    }
+    bio = BIO_push(bio, sockBio);
     // SNI and hostname verification must be configured before BIO_do_connect
     BIO_get_ssl(bio, &ssl);
     if (!ssl) {
@@ -1732,11 +2002,16 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
     }
     SSL_set_tlsext_host_name(ssl, hostname);
     X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
-    X509_VERIFY_PARAM_set1_host(param, hostname, 0);
-    BIO_set_conn_hostname(bio, host_with_port);
+    if (X509_VERIFY_PARAM_set1_host(param, hostname, 0) != 1) {
+        log_error("Error setting hostname for certificate verification\n");
+        strcpy(responseMessage, "Error setting hostname for certificate verification");
+        BIO_free_all(bio);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
+    }
 
-    // Perform the connection and TLS handshake
-    if (BIO_do_connect(bio) <= 0) {
+    // Perform the TLS handshake
+    if (BIO_do_handshake(bio) <= 0) {
         log_error( "Error connecting to server\n");
         strcpy(responseMessage, "Error connecting to server");
         BIO_free_all(bio);
@@ -1754,7 +2029,7 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
     int url_len = strlen(request_url);
     int len = strlen(publishPayload);
 
-    if(BIO_write(bio, request_url, url_len) <= 0) {
+    if(bio_write_all(bio, request_url, (size_t)url_len) != 0) {
         log_error( "Error sending POST request\n");
         strcpy(responseMessage, "Error sending POST request");
         BIO_free_all(bio);
@@ -1762,7 +2037,7 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         return ZFAILURE;
     }
 
-    if (BIO_write(bio, publishPayload, len) <= 0) {
+    if (bio_write_all(bio, publishPayload, (size_t)len) != 0) {
         log_error( "Error sending data\n");
         strcpy(responseMessage, "Error sending data");
         BIO_free_all(bio);
@@ -1781,6 +2056,13 @@ int http_post(ZohoIOTclient *client, char * publishPayload, char * request_url,c
         if (total >= 4 && memcmp(header_buf + total - 4, "\r\n\r\n", 4) == 0){
             break;
         }
+    }
+    if (strstr(header_buf, "\r\n\r\n") == NULL) {
+        log_error("No (complete) response from server\n");
+        strcpy(responseMessage, "No response from server");
+        BIO_free_all(bio);
+        SSL_CTX_free(ctx);
+        return ZFAILURE;
     }
     long content_length = -1;
     char *cl_ptr = strcasestr(header_buf, "content-length:");
@@ -1857,13 +2139,20 @@ int http_post_cloud_logging(ZohoIOTclient *client, char *payload,char * response
     char * client_id = client->config.client_id;
     char * password = client->config.auth_token;
     char request_url[1000];
-    snprintf(request_url,sizeof(request_url),
+    int ret = snprintf(request_url,sizeof(request_url),
              "POST /v1/iot/logs/import?device_id=%s HTTP/1.1\r\n"
              "Host: %s\r\n"
              "Authorization: Bearer %s\r\n"
              "Content-Type: application/json\r\n"
+             "Connection: close\r\n"
              "Content-Length: %d\r\n\r\n",
              client_id, hostname, password, cloud_log_len);
+    if (ret < 0 || (size_t)ret >= sizeof(request_url)) {
+        log_error("[%s] HTTP request header too long", client->config.client_id);
+        strcpy(responseMessage, "HTTP request header too long");
+        free(cloud_log_string);
+        return ZFAILURE;
+    }
 
     if(http_post(client,cloud_log_string,request_url,responseMessage) == ZSUCCESS){
     char successResponse[150];
@@ -1880,7 +2169,7 @@ int http_post_cloud_logging(ZohoIOTclient *client, char *payload,char * response
 
 OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
     OfflinePublishResponse *response = (OfflinePublishResponse *)malloc(sizeof(OfflinePublishResponse));
-    response->responseMessage = malloc(500);
+    response->responseMessage = calloc(1, 500);
     response->status = ZFAILURE;
     
     #if defined(Z_USE_CLIENT_CERTS)
@@ -1903,8 +2192,14 @@ OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
                        "POST /v1/iot/telemetry/import?device_id=%s&device_token=%s&allow_partial_import=true HTTP/1.1\r\n"
                        "Host: %s\r\n"
                        "Content-Type: application/json\r\n"
+                       "Connection: close\r\n"
                        "Content-Length: %zu\r\n\r\n",
                        client_id, password, hostname, strlen(payload));
+    if (ret < 0 || (size_t)ret >= sizeof(request_url)) {
+        log_error("[%s] HTTP request header too long", client->config.client_id);
+        strcpy(response->responseMessage, "HTTP request header too long");
+        return response;
+    }
     response->status =  http_post(client,payload,request_url,response->responseMessage);
     return response;
 
@@ -1912,9 +2207,18 @@ OfflinePublishResponse* publishOfflineData(ZohoIOTclient *client,char *payload){
 #endif
 
 void handle_cloud_logging(ZohoIOTclient *client, char *payload){
+    pthread_mutex_lock(&client->lock);
+    bool alreadyRunning = client->cloud_logging_in_processing;
     client->cloud_logging_in_processing = true;
+    pthread_mutex_unlock(&client->lock);
+    if (alreadyRunning)
+    {
+        log_error("[%s] Cloud logging is already in progress", client->config.client_id);
+        zclient_publishCommandAck(client, payload, EXECUTION_FAILURE, "Cloud logging is already in progress");
+        return;
+    }
     int command_response_code;
-    char responseMessage[100];
+    char responseMessage[100] = "";
     #if defined(Z_HTTP_PUBLISH_ENABLE)
         if(http_post_cloud_logging(client, payload,responseMessage) == ZSUCCESS){
             command_response_code = SUCCESSFULLY_EXECUTED;
@@ -1928,7 +2232,9 @@ void handle_cloud_logging(ZohoIOTclient *client, char *payload){
         log_error("[%s] Http Publish is not enabled for cloud logging", client->config.client_id);
     #endif
     zclient_publishCommandAck(client,payload,command_response_code,responseMessage);
+    pthread_mutex_lock(&client->lock);
     client->cloud_logging_in_processing = false;
+    pthread_mutex_unlock(&client->lock);
 }
 
 void handle_OTA(ZohoIOTclient *client,char* payload)
@@ -2058,16 +2364,28 @@ int zclient_publishOTAAck(ZohoIOTclient *client, char *correlation_id, ZcommandA
     //create the OTA Ack payload
     cJSON* Ack_payload = cJSON_CreateObject();
     cJSON* OTAAckObj = cJSON_CreateObject();
-    cJSON_AddNumberToObject(OTAAckObj, "status_code", status_code);
-    cJSON_AddStringToObject(OTAAckObj, "response",responseMessage);
-    cJSON_AddItemToObject(Ack_payload, correlation_id, OTAAckObj);
-
-    if (Ack_payload == NULL) {
+    if (Ack_payload == NULL || OTAAckObj == NULL
+        || cJSON_AddNumberToObject(OTAAckObj, "status_code", status_code) == NULL
+        || cJSON_AddStringToObject(OTAAckObj, "response", responseMessage) == NULL
+        || !cJSON_AddItemToObject(Ack_payload, correlation_id, OTAAckObj))
+    {
+        log_error("[%s] Error on generating OTA Acknowledgement", client->config.client_id);
+        if (Ack_payload == NULL || cJSON_GetObjectItem(Ack_payload, correlation_id) != OTAAckObj)
+        {
+            cJSON_Delete(OTAAckObj);
+        }
+        cJSON_Delete(Ack_payload);
         return ZFAILURE;
     }
 
     char *command_ack_payload = NULL;
     command_ack_payload = cJSON_Print(Ack_payload);
+    if (command_ack_payload == NULL)
+    {
+        log_error("[%s] Error on serializing OTA Acknowledgement", client->config.client_id);
+        cJSON_Delete(Ack_payload);
+        return ZFAILURE;
+    }
     rc = publishMessage(client, client->commandAckTopic, command_ack_payload);
     if (rc == ZSUCCESS)
     {
@@ -2138,7 +2456,7 @@ int publishMessage(ZohoIOTclient *client, const char *topic, char *payload)
         pubmsg.payloadlen = strlen(pubmsg.payload);
         if(pubmsg.payloadlen>client->config.payload_size)
         {
-            log_error("[%s] Error on Pubish,payload \x1b[31m(%d)\x1b[0m size is greater than client max payload size \x1b[31m(%d)\x1b[0m", client->config.client_id, pubmsg.payloadlen,client->config.payload_size);
+            log_error("[%s] Error on Pubish,payload \x1b[31m(%d)\x1b[0m size is greater than client max payload size \x1b[31m(%d)\x1b[0m", client->config.client_id, (int)pubmsg.payloadlen,client->config.payload_size);
             return ZFAILURE;
         }
         // Lock the mutex

@@ -195,7 +195,7 @@ static void InitMethod_WithTLS_NullClientCertificates_ShouldFail(void **State)
 static void ConnectMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // connecting to HUB with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_connect(&client), -2);
 }
@@ -308,7 +308,7 @@ static void PublishMethod_OnNullArguments_ShouldFail(void **state)
 static void PublishMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // publishing to HUB with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_publish(&client, "hello"), -2);
 }
@@ -382,7 +382,7 @@ static void PublishMethod_ShouldFail_If_Client_is_On_Disconnected_State(void **s
 static void DispatchMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Dispatch Payload with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_dispatch(&client), -2);
 }
@@ -683,7 +683,7 @@ static void PublishCommandAck_WithoutMQTTPublish_ShouldFail(void **state)
 static void SubscribeMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     SubscribeMessageHandler msghnd;
     assert_int_equal(zclient_command_subscribe(&client, msghnd), -2);
@@ -747,7 +747,7 @@ static void SubscribeMethod_WithNonNullArguments_ShouldSucceed(void **state)
 static void YieldMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_yield(&client, 100), -2);
 }
@@ -774,7 +774,7 @@ static void YieldMethod_OnCallingWhenConnectedShouldSuccess()
 static void YieldMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     assert_int_equal(zclient_yield(&client, 100), -2);
 }
@@ -1083,7 +1083,7 @@ static void ReconnectMethod_OnNullArguments_ShouldFail(void **state)
 static void ReconnectMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     //  Reconnecting with out initializing client would return FAILURE .
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     assert_int_equal(zclient_reconnect(&client), -2);
 }
 
@@ -1103,13 +1103,17 @@ static void ReconnectMethod_OnLostConnection_ShouldRetryAndSucceed(void **state)
 {
     // Reconnect method with lost connection can Retry connection and succeed.
     #if defined(Z_PAHO_C)
+    // zclient_reconnect() destroys and re-creates the Paho client before connecting.
+    will_return_always(__wrap_MQTTClient_create, MQTTCLIENT_SUCCESS);
+    will_return_always(__wrap_MQTTClient_setCallbacks, ZSUCCESS);
     will_return_always(__wrap_MQTTClient_connect, ZSUCCESS);
     will_return_always(__wrap_MQTTClient_subscribe, ZSUCCESS);
     #else
     will_return(__wrap_NetworkConnect, ZSUCCESS);
     will_return(__wrap_MQTTConnect, ZSUCCESS);
     will_return(__wrap_MQTTSubscribe, ZSUCCESS);
-    will_return_always(__wrap_MQTTPublish, ZSUCCESS);
+    // No failed ACK/event is pending, so reconnect may not publish at all.
+    will_return_maybe(__wrap_MQTTPublish, ZSUCCESS);
     #endif
     
     ZohoIOTclient client;
@@ -1128,6 +1132,9 @@ static void ReconnectMethod_OnLostConnection_ShouldExponentiallyIncrease(void **
     zclient_init(&client, mqttUserName, mqttPassword, EMBED, "", "", "", "");
     client.current_state = DISCONNECTED;
     #if defined(Z_PAHO_C)
+    // zclient_reconnect() destroys and re-creates the Paho client before connecting.
+    will_return_always(__wrap_MQTTClient_create, MQTTCLIENT_SUCCESS);
+    will_return_always(__wrap_MQTTClient_setCallbacks, ZSUCCESS);
     will_return_always(__wrap_MQTTClient_connect, ZFAILURE);
     #else
     will_return_always(__wrap_NetworkConnect, ZSUCCESS);
@@ -1143,6 +1150,9 @@ static void ReconnectMethod_WithMQTTPublishFailure_OnLostConnection_ShouldRetryA
 {
     // Reconnect method with lost connection can Retry connection and succeed.
     #if defined(Z_PAHO_C)
+    // zclient_reconnect() destroys and re-creates the Paho client before connecting.
+    will_return_always(__wrap_MQTTClient_create, MQTTCLIENT_SUCCESS);
+    will_return_always(__wrap_MQTTClient_setCallbacks, ZSUCCESS);
     will_return_always(__wrap_MQTTClient_connect, ZSUCCESS);
     will_return_always(__wrap_MQTTClient_subscribe, ZSUCCESS);
     will_return_always(__wrap_MQTTClient_publishMessage, ZFAILURE);
@@ -1253,7 +1263,7 @@ static void  config_subscribe_WithLostConnection_ShouldFail(void **state)
 static void ConfigSubscribeMethod_OnCallingBeforeInitialization_ShouldFail()
 {
     // Subscribing with out initializing client would return FAILURE
-    ZohoIOTclient client;
+    ZohoIOTclient client = {0};
     client.current_state = 0;
     SubscribeMessageHandler msghnd;
     assert_int_equal(zclient_config_subscribe(&client, msghnd), -2);

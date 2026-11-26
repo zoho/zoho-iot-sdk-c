@@ -14,6 +14,9 @@
 #endif
 #include <pthread.h>
 
+#define Z_LOG_FILE_MAX 1024
+#define Z_LOG_NAME_SLACK 16
+
 FILE *log_file;
 Z_log Zlog ={0};
 
@@ -151,7 +154,19 @@ void log_initialize(ZlogConfig *logConfig)
     log_set_fileLog(logConfig->enableFileLog);
     (logConfig->logPath == NULL || !isStringValid(logConfig->logPath)) ? log_set_logPath(LOG_PATH) : log_set_logPath(logConfig->logPath);
     (logConfig->logPrefix == NULL || !isStringValid(logConfig->logPrefix)) ? log_set_logPrefix(LOG_PREFIX) : log_set_logPrefix(logConfig->logPrefix);
-    log_set_maxRollingLog(logConfig->maxRollingLogFile);
+    if (logConfig->maxRollingLogFile < 0)
+    {
+      log_set_maxRollingLog(MAX_ROLLING_LOG_FILE);
+      log_warn("maxRollingLogFile %d is invalid, continuing on the default %d", logConfig->maxRollingLogFile, MAX_ROLLING_LOG_FILE);
+      if (LOG_WARN <= Zlog.level)
+      {
+        log_free();
+      }
+    }
+    else
+    {
+      log_set_maxRollingLog(logConfig->maxRollingLogFile);
+    }
     (logConfig->level >= 0 && logConfig->level <= 5) ? log_set_level(logConfig->level):log_set_level(Z_LOG_LEVEL);
     if(logConfig->logCompress == true)
     {
@@ -216,8 +231,14 @@ void log_initialize(ZlogConfig *logConfig)
   }
   if (Zlog.fileLog)
   {
-    char currentLogFile[100];
-    sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+    if (strlen(Zlog.logPath) + strlen(Zlog.logPrefix) + Z_LOG_NAME_SLACK >= Z_LOG_FILE_MAX)
+    {
+      log_set_logPath(LOG_PATH);
+      log_set_logPrefix(LOG_PREFIX);
+      log_warn("Log path + prefix is too long (max %d characters), continuing on the default log location", Z_LOG_FILE_MAX - Z_LOG_NAME_SLACK - 1);
+    }
+    char currentLogFile[Z_LOG_FILE_MAX];
+    snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
     log_file = fopen(currentLogFile, "a");
     if (log_file)
     {
@@ -257,7 +278,8 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
 
   /* Get current time */
   time_t t = time(NULL);
-  struct tm *lt = localtime(&t);
+  struct tm ltBuf;
+  struct tm *lt = localtime_r(&t, &ltBuf);
 
   /* Log to stderr */
   if (!Zlog.quiet)
@@ -287,7 +309,7 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
     buf[strftime(buf, sizeof(buf), "%d %b %Y %X", lt)] = '\0';
     // buf[strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", lt)] = '\0';
 
-    char currentLogFile[100], tempFile[100];
+    char currentLogFile[Z_LOG_FILE_MAX], tempFile[Z_LOG_FILE_MAX];
     int size = 0;
     if (Zlog.fp)
     {
@@ -303,7 +325,7 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
 
     if (!Zlog.fp)
     {
-      sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+      snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
       log_file = fopen(currentLogFile, "a");
       if (log_file)
       {
@@ -315,7 +337,7 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
         char *previousLogPath = NULL;
         previousLogPath = strdup(Zlog.logPath);
         Zlog.logPath = "./";
-        sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+        snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
         log_file = fopen(currentLogFile, "a");
         if (log_file)
         {
@@ -335,7 +357,7 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
 
       if (Zlog.maxRollingLogFile == 0)
       {
-        sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+        snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
         remove(currentLogFile);
       }
       else
@@ -348,16 +370,16 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
             #if defined(Z_LOG_COMPRESS)
             if(enable_log_compression)
             {
-              sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, ".gz");
-              char compLogFile[100];
-              sprintf(compLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+              snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, ".gz");
+              char compLogFile[Z_LOG_FILE_MAX];
+              snprintf(compLogFile, sizeof(compLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
               compressAndSaveFile(compLogFile,currentLogFile);
             }
             else{
-              sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+              snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
             }
             #else
-            sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+            snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
             #endif
 
           }
@@ -366,40 +388,43 @@ void log_log(int level, const char *file, int line, const char *fmt, ...)
             #if defined(Z_LOG_COMPRESS)
             if(enable_log_compression)
             {
-              sprintf(currentLogFile, "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i, ".gz");
+              snprintf(currentLogFile, sizeof(currentLogFile), "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i, ".gz");
             }
             else{
-              sprintf(currentLogFile, "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i, LOG_FORMAT);
+              snprintf(currentLogFile, sizeof(currentLogFile), "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i, LOG_FORMAT);
             }
             #else
-            sprintf(currentLogFile, "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i, LOG_FORMAT);
+            snprintf(currentLogFile, sizeof(currentLogFile), "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i, LOG_FORMAT);
             #endif
           }
           #if defined(Z_LOG_COMPRESS)
           if(enable_log_compression)
           {
-            sprintf(tempFile, "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i + 1, ".gz");
+            snprintf(tempFile, sizeof(tempFile), "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i + 1, ".gz");
           }
           else{
-            sprintf(tempFile, "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i + 1, LOG_FORMAT);
+            snprintf(tempFile, sizeof(tempFile), "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i + 1, LOG_FORMAT);
           }
           #else
-          sprintf(tempFile, "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i + 1, LOG_FORMAT);
+          snprintf(tempFile, sizeof(tempFile), "%s%s-%d%s", Zlog.logPath, Zlog.logPrefix, i + 1, LOG_FORMAT);
           #endif
           rename(currentLogFile, tempFile);
         }
       }
-      sprintf(currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+      snprintf(currentLogFile, sizeof(currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
       log_file = fopen(currentLogFile, "a");
       log_set_fp(log_file);
     }
 
-    fprintf(Zlog.fp, "%s [%-5s] %s:%d: ", buf, level_names[level], file, line);
-    va_start(args, fmt);
-    vfprintf(Zlog.fp, fmt, args);
-    va_end(args);
-    fprintf(Zlog.fp, "\n");
-    fflush(Zlog.fp);
+    if (Zlog.fp)
+    {
+      fprintf(Zlog.fp, "%s [%-5s] %s:%d: ", buf, level_names[level], file, line);
+      va_start(args, fmt);
+      vfprintf(Zlog.fp, fmt, args);
+      va_end(args);
+      fprintf(Zlog.fp, "\n");
+      fflush(Zlog.fp);
+    }
   }
 
   /* Release lock */
@@ -414,13 +439,6 @@ ZlogConfig *getZlogger()
 #if defined(Z_HTTP_PUBLISH_ENABLE)
 cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_position) {
 
-    int lines_read = 0;
-    char buffer[LINE_SIZE];
-    int garbage_line_flag =0;
-    fseek(fp, 0, SEEK_END);
-    long long pointer_position = ftell(fp);
-    long long file_new_ending_position = ftell(fp);
-
     cJSON * log_json_array = cJSON_CreateArray();
     if (log_json_array == NULL) {
         log_error("Failed to create JSON array\n");
@@ -429,36 +447,85 @@ cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_positio
     log_debug("Lines requested to read by command: %d", num_lines);
     log_debug("Maximum bytes in a file allowed to read : %f KB", MAXIMUM_READ/1000.0);
 
-    while (pointer_position > 0 && lines_read < num_lines) {
-        fseek(fp, --pointer_position, SEEK_SET);
+    int lines_read = 0;
+    long long window_start = 0;
+    long long consumed_end = 0;
 
-        if((file_new_ending_position - pointer_position > MAXIMUM_READ) || (pointer_position < file_old_ending_position)){
-            break;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        cJSON_Delete(log_json_array);
+        return NULL;
+    }
+    long long file_end = ftell(fp);
+    long long lower = file_old_ending_position;
+    if (lower < 0 || lower > file_end) {
+        lower = 0;
+    }
+    if (file_end - lower > MAXIMUM_READ) {
+        lower = file_end - MAXIMUM_READ;
+    }
+    consumed_end = lower;
+    window_start = lower;
+
+    size_t win_len = (size_t)(file_end - lower);
+    char *buf = (win_len > 0) ? malloc(win_len + 1) : NULL;
+    if (buf != NULL) {
+        size_t got = 0;
+        if (fseek(fp, (long)lower, SEEK_SET) == 0) {
+            got = fread(buf, 1, win_len, fp);
         }
-        if (fgetc(fp) == '\n') {
-            // fgets(buffer, LINE_SIZE, fp);  //To read in reverse order
-            // if(garbage_line_flag == 0){
-            //     garbage_line_flag = 1;
-            // }
-            // else{
-            //     cJSON *string_json = cJSON_CreateString(buffer);
-            //     cJSON_AddItemToArray(log_json_array, string_json);
-            //     log_error("%s", buffer); // Print the line
-            // }
+        buf[got] = '\0';
+
+        size_t end = got;
+        while (end > 0 && buf[end - 1] != '\n') {
+            end--;
+        }
+
+        size_t start = 0;
+        int newlines = 0;
+        for (size_t i = end; i-- > 1;) {
+            if (buf[i - 1] == '\n' && ++newlines == num_lines) {
+                start = i;
+                break;
+            }
+        }
+        if (newlines < num_lines && lower > 0) {
+            int before = -1;
+            if (fseek(fp, (long)(lower - 1), SEEK_SET) == 0) {
+                before = fgetc(fp);
+            }
+            if (before != '\n') {
+                char *nl = memchr(buf, '\n', end);
+                start = (nl != NULL) ? (size_t)(nl - buf) + 1 : end;
+            }
+        }
+
+        size_t pos = start;
+        while (pos < end && lines_read < num_lines) {
+            char *nl = memchr(buf + pos, '\n', end - pos);
+            size_t len = (size_t)(nl - (buf + pos)) + 1;          // includes the '\n'
+            char saved = buf[pos + len];
+            buf[pos + len] = '\0';
+            cJSON *string_json = cJSON_CreateString(buf + pos);
+            buf[pos + len] = saved;
+            if (string_json == NULL) {
+                break;
+            }
+            cJSON_AddItemToArray(log_json_array, string_json);
             lines_read++;
+            pos += len;
         }
+        window_start = lower + (long long)start;
+        consumed_end = lower + (long long)end;
+        free(buf);
     }
+
+    ZcloudLog.file_new_ending_position = consumed_end;
     numberOfLinesRead = lines_read;
-    sizeOfLogRead = (file_new_ending_position - pointer_position)/1000;
-    log_info("Cloud logging : size of file readed : %lld", file_new_ending_position - pointer_position);
+    sizeOfLogRead = (long)((consumed_end - window_start)/1000);
+    log_info("Cloud logging : size of file readed : %lld", consumed_end - window_start);
     log_info("Cloud Logging: Actual number of lines_readed : %d", lines_read);
-    while((fgets(buffer, LINE_SIZE, fp) != NULL) && lines_read > 0){
-        cJSON *string_json = cJSON_CreateString(buffer);
-        cJSON_AddItemToArray(log_json_array, string_json);
-        lines_read--;
-    }
     char sizeLengthString [100];
-    sprintf(sizeLengthString,"Number of lines read: %d Size of log read: %ld KB",numberOfLinesRead,sizeOfLogRead);
+    snprintf(sizeLengthString, sizeof(sizeLengthString), "Number of lines read: %d Size of log read: %ld KB",numberOfLinesRead,sizeOfLogRead);
     cJSON_AddItemToArray(log_json_array,cJSON_CreateString(sizeLengthString));
     return log_json_array;
 
@@ -466,10 +533,18 @@ cJSON * get_last_lines(FILE *fp, int num_lines,long long file_old_ending_positio
 
 void initialize_cloud_log()
 {
-  sprintf(ZcloudLog.currentLogFile, "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
+  if (ZcloudLog.file != NULL) {
+      fclose(ZcloudLog.file);
+      ZcloudLog.file = NULL;
+  }
+  if (!Zlog.fileLog || Zlog.logPath == NULL || Zlog.logPrefix == NULL) {
+      log_debug("Cloud logging unavailable: file logging is disabled");
+      return;
+  }
+  snprintf(ZcloudLog.currentLogFile, sizeof(ZcloudLog.currentLogFile), "%s%s%s", Zlog.logPath, Zlog.logPrefix, LOG_FORMAT);
   ZcloudLog.file = fopen(ZcloudLog.currentLogFile, "r");
   if (ZcloudLog.file == NULL) {
-      log_error("Error opening file");
+      log_error("Error opening log file %s for cloud logging", ZcloudLog.currentLogFile);
       return ;
   }
   ZcloudLog.file_old_ending_position = 0;

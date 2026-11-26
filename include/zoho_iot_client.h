@@ -118,6 +118,9 @@ typedef struct
     ZclientCertificates certs;
 #endif
     pthread_mutex_t lock;
+    pthread_mutex_t threads_lock;
+    pthread_cond_t threads_cond;
+    int active_threads;
 
     // Client-specific topics
     char dataTopic[64];
@@ -126,7 +129,8 @@ typedef struct
     char configTopic[64];
     char commandAckTopic[64];
     char configAckTopic[64];
-    char connectionStringBuff[256];
+    char connectionStringBuff[512];
+    char userConnectionParams[256];
 
     // Connection / reconnect state
     certsParseMode parse_mode;
